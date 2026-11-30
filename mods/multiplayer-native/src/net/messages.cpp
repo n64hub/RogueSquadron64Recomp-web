@@ -68,7 +68,7 @@ uint8_t message_type(const uint8_t* data, size_t n)
         return data[1];
     }
 
-    if (data[0] != kProtocol || data[1] < 1 || data[1] > (uint8_t)Msg::Mod)
+    if (data[0] != kProtocol || data[1] < 1 || data[1] > (uint8_t)Msg::Ship)
     {
         return 0;
     }
@@ -143,6 +143,50 @@ bool decode_hello(const uint8_t* data, size_t n, Hello* out)
     }
 
     *out = h;
+    return true;
+}
+
+std::vector<uint8_t> encode_ship(const std::string& id)
+{
+
+    Writer w;
+    const size_t n = std::min<size_t>(id.size(), 15);
+
+    w.u8(kProtocol);
+    w.u8((uint8_t)Msg::Ship);
+    w.u8((uint8_t)n);
+
+    for (size_t i = 0; i < n; ++i) w.u8((uint8_t)id[i]);
+
+    return w.b;
+}
+
+bool decode_ship(const uint8_t* data, size_t n, std::string* id)
+{
+
+    Reader r{data, n};
+
+    if (!header(r, Msg::Ship))
+    {
+        return false;
+    }
+
+    const uint8_t len = r.u8();
+    std::string s;
+
+    if (len > 15)
+    {
+        return false;
+    }
+
+    for (uint8_t i = 0; i < len; ++i) s += (char)r.u8();
+
+    if (!r.done())
+    {
+        return false;
+    }
+
+    *id = s;
     return true;
 }
 
@@ -692,11 +736,24 @@ bool decode_pickup(const uint8_t* data, size_t n, uint8_t* epoch, uint16_t* item
     return decode_fields(data, n, Msg::Pickup, epoch, item);
 }
 
-std::vector<uint8_t> encode_tow_trip(uint8_t epoch, uint16_t item) { return encode_fields(Msg::TowTrip, epoch, item); }
+std::vector<uint8_t> encode_tow_trip(uint8_t epoch, uint16_t item, const float (&pos)[3]) { return encode_fields(Msg::TowTrip, epoch, item, pos); }
 
-bool decode_tow_trip(const uint8_t* data, size_t n, uint8_t* epoch, uint16_t* item)
+bool decode_tow_trip(const uint8_t* data, size_t n, uint8_t* epoch, uint16_t* item, float (*pos)[3])
 {
-    return decode_fields(data, n, Msg::TowTrip, epoch, item);
+
+    uint8_t e = 0;
+    uint16_t i = 0;
+    float p[3] = {};
+
+    if (!read_fields(data, n, Msg::TowTrip, &e, &i, &p))
+    {
+        return false;
+    }
+
+    *epoch = e;
+    *item = i;
+    std::memcpy(*pos, p, sizeof p);
+    return true;
 }
 
 std::vector<uint8_t> encode_hit(uint8_t epoch, uint16_t damage) { return encode_fields(Msg::Hit, epoch, damage); }

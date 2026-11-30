@@ -127,6 +127,7 @@ add_executable(RogueSquadron64Recomp
     src/game/hook_helpers.cpp
     src/game/mod_content/asset_overrides.cpp
     src/game/mod_content/mod_level_hooks.cpp
+    src/game/mod_content/hangar_ships.cpp
     src/game/static_standins.cpp
     src/lockstep/lockstep_core.cpp
     src/lockstep/lockstep.cpp

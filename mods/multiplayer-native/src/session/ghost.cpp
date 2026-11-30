@@ -5,6 +5,7 @@
 #include "net/net_link.h"
 #include "util/debug_logs.h"
 #include "util/rdram_words.h"
+#include "util/settings_file.h"
 #include "mp_host.h"
 #include "rs64/camera_shots.h"
 #include "rs64/mp_channel.h"
@@ -163,28 +164,41 @@ void load_net_config() {
     }
 
     loaded = true;
-    std::ifstream f(net_config_path());
+
+    const std::string path = net_config_path();
+    std::ifstream f(path);
 
     if (!f.is_open())
     {
         return;
     }
 
-    try {
-        nlohmann::json j;
-        f >> j;
-        g().editor.load(j.value("last_address", std::string{}));
-        g().last_host = j.value("last_host", std::string{});
-        g().relay_server = j.value("relay_server", std::string{});
-        g().host_name.name = rs64::net::NameEditor::clean(j.value("host_name", std::string{}));
-        const std::string pin = j.value("host_password", std::string{});
-        g().host_pin_set = rs64::net::CodeEditor::valid(pin);
-        g().host_pin.load(pin);
-        g().friendly_fire = j.value("friendly_fire", false);
-        const int port = j.value("port", 27064);
-        config_port() = (port > 0 && port < 65536) ? port : 27064;
-    } catch (...) {
+    nlohmann::json j;
+
+    if (!rs64::settings::parse_file(f, path, j) || !j.is_object())
+    {
+        f.close();
+        rs64::settings::keep_bad_file(path);
+
+        return;
     }
+
+    using rs64::settings::value_or;
+
+    g().editor.load(value_or(j, "last_address", std::string{}));
+    g().last_host = value_or(j, "last_host", std::string{});
+    g().relay_server = value_or(j, "relay_server", std::string{});
+    g().host_name.name = rs64::net::NameEditor::clean(value_or(j, "host_name", std::string{}));
+
+    const std::string pin = value_or(j, "host_password", std::string{});
+
+    g().host_pin_set = rs64::net::CodeEditor::valid(pin);
+    g().host_pin.load(pin);
+    g().friendly_fire = value_or(j, "friendly_fire", false);
+
+    const int port = value_or(j, "port", 27064);
+
+    config_port() = (port > 0 && port < 65536) ? port : 27064;
 }
 
 void save_net_config()
@@ -206,11 +220,8 @@ void save_net_config()
     j["host_password"] = s.host_pin_set ? s.host_pin.code() : std::string{};
     j["friendly_fire"] = s.friendly_fire;
     j["port"] = config_port();
-    std::ofstream f(net_config_path());
 
-    if (f.is_open()) {
-        f << j.dump(2) << "\n";
-    }
+    rs64::settings::write_file(net_config_path(), j.dump(2) + "\n");
 }
 
 // Starts (or restarts) the link as host or client and the lobby handshake on top of it.
@@ -220,6 +231,7 @@ void lobby_start(const rs64::net::LinkConfig& cfg)
     Ghost& s = g();
     s.link.stop();
     s.remote_craft = -1;
+    s.remote_ship.clear();
     s.player = cfg.role == rs64::net::Role::Host ? 0 : 1;
     s.was_connected = false;
     s.seen_connects = s.link.connect_count();
@@ -535,6 +547,27 @@ void deliver_mod_message(const std::vector<uint8_t>& m)
 constexpr size_t kMaxDatApply = 4 * 4096;
 constexpr size_t kMaxTriggerIn = 1024;
 
+// The messages through which the other player changes this side's world (ROGUESQ_MP_TEST_HOST_SOLO drops them on the host).
+bool client_world_message(rs64::net::Msg type)
+{
+
+    switch (type) {
+    case rs64::net::Msg::Damage:
+    case rs64::net::Msg::Upgrades:
+    case rs64::net::Msg::Pickup:
+    case rs64::net::Msg::Trigger:
+    case rs64::net::Msg::Shot:
+    case rs64::net::Msg::TowTrip:
+    case rs64::net::Msg::TowSeg:
+    case rs64::net::Msg::Hit:
+    case rs64::net::Msg::Life:
+    case rs64::net::Msg::Out:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void drain()
 {
 
@@ -574,6 +607,13 @@ void drain()
 
         // A connection that has not passed the handshake (and the password) only gets to attempt it.
         if (!s.lobby.ready() && !rs64::net::handshake_message(type)) {
+            continue;
+        }
+
+        // Test: the host's world plays as its solo recording did, so it ignores everything the client changes in it (the puppet's pose still arrives).
+        static const bool s_host_solo = recomp::dbg::env_on("ROGUESQ_MP_TEST_HOST_SOLO");
+
+        if (s_host_solo && s.player == 0 && client_world_message((rs64::net::Msg)type)) {
             continue;
         }
 
@@ -640,7 +680,10 @@ void drain()
                 }
 
                 for (uint16_t i : s.tows_mine) {
-                    s.link.send(rs64::net::encode_tow_trip(mission_tag(), i), true);
+                    const Vec3 at = s.tow_pos[i];
+                    const float pos[3] = {at.x, at.y, at.z};
+
+                    s.link.send(rs64::net::encode_tow_trip(mission_tag(), i, pos), true);
                 }
             } else if (s.remote_in && (s.remote_epoch < 0 || e == (uint8_t)s.remote_epoch)) {
                 s.remote_in = false;
@@ -801,10 +844,12 @@ void drain()
         case rs64::net::Msg::TowTrip: {
             uint8_t e = 0;
             uint16_t i = 0;
+            float pos[3] = {};
 
-            if (s.in_session && s.rdram && rs64::net::decode_tow_trip(m.data(), m.size(), &e, &i) && e == mission_tag() && i < dat_count(s.rdram) && std::find(s.tow_in.begin(), s.tow_in.end(), i) == s.tow_in.end())
+            if (s.in_session && s.rdram && rs64::net::decode_tow_trip(m.data(), m.size(), &e, &i, &pos) && e == mission_tag() && i < dat_count(s.rdram) && std::find(s.tow_in.begin(), s.tow_in.end(), i) == s.tow_in.end())
             {
                 s.tow_in.push_back(i);
+                s.tow_pos[i] = {pos[0], pos[1], pos[2]};
             }
 
             break;
@@ -899,6 +944,18 @@ void drain()
 
             break;
         }
+        case rs64::net::Msg::Ship: {
+            std::string id;
+
+            if (rs64::net::decode_ship(m.data(), m.size(), &id))
+            {
+                s.remote_ship = id;
+
+                fprintf(stderr, "[lobby] partner's craft is the ship %s\n", id.empty() ? "(stock)" : id.c_str());
+            }
+
+            break;
+        }
         case rs64::net::Msg::Browse: {
             uint8_t level = 0, state = 0;
 
@@ -919,6 +976,7 @@ void drain()
 
                 if (craft != 0xFF) {
                     s.remote_craft = craft;
+                    s.remote_ship.clear();
                 } else if (s.in_hangar && !s.left_sent) {
                     // They went back to mission select: follow them there.
                     s.follow_out = true;
@@ -1417,6 +1475,7 @@ extern "C" void rs64_ghost_mission_init(uint8_t* rdram, recomp_context* ctx)
 
     Ghost& s = g();
     s.rdram = rdram;
+    rs64_ghost_hud_reset();
     s.in_session = false;
     s.session_level = -1;
     s.pending_result = -1;
@@ -1523,6 +1582,11 @@ extern "C" void rs64_ghost_mission_init(uint8_t* rdram, recomp_context* ctx)
 
         s.remote_craft = h.craft;
 
+        // Scripted sessions (ROGUESQ_MP) skip craft select, so the host learns this player's craft here, ahead of the presence it waits for and before its puppet's model loads.
+        if (!rs64_lobby_menu_session()) {
+            s.link.send(rs64::net::encode_ready((uint8_t)running.craft), true);
+        }
+
         fprintf(stderr, "[ghost] level %u, craft here %u, host's craft %u\n", running.level, running.craft, h.craft);
         s.mission_id = s.latest_mission >= 0 ? (uint8_t)s.latest_mission : 0;
     }
@@ -1535,7 +1599,8 @@ extern "C" void rs64_ghost_mission_init(uint8_t* rdram, recomp_context* ctx)
     s.have_prev = false;
     s.puppet = Puppet{};
     s.play_clock.reset();
-    static const long interp_ms = recomp::dbg::env_int("ROGUESQ_GHOST_INTERP_MS", 50);
+    // Three game frames: a shorter buffer runs dry on uneven frame pacing, and the puppet then overshoots on extrapolation and is pulled back.
+    static const long interp_ms = recomp::dbg::env_int("ROGUESQ_GHOST_INTERP_MS", 100);
     s.puppet.set_interp(interp_ms / 1000.0);
     s.puppet_shown = false;
 
@@ -1579,6 +1644,9 @@ extern "C" void rs64_ghost_mission_init(uint8_t* rdram, recomp_context* ctx)
     s.trigger_applying = false;
     s.tows_mine.clear();
     s.tow_in.clear();
+    s.tow_pos.clear();
+    s.tow_kill_wait.clear();
+    s.tow_move.clear();
     s.ff_damage = 0;
     s.tow_retry.clear();
     s.tow_injecting = false;
@@ -1977,6 +2045,9 @@ extern "C" void rs64_ghost_frame(uint8_t* rdram, recomp_context* ctx)
         const PuppetState p = s.puppet.step(s.play_clock.advance(now_s(), dt), dt);
         const Vec3* parts[4] = {&p.pos, &p.fwd, &p.down, &p.vel};
 
+        s.spectate_pose = p;
+        s.spectate_posed = true;
+
         for (int k = 0; k < 4; ++k) {
             wf(rdram, 0x80137DC0u + k * 0xC + 0x0, parts[k]->x);
             wf(rdram, 0x80137DC0u + k * 0xC + 0x4, parts[k]->y);
@@ -2046,6 +2117,9 @@ extern "C" void rs64_ghost_frame(uint8_t* rdram, recomp_context* ctx)
             // The walk cycle position (+0x88, 0 .. 1).
             const float walk = rf(rdram, ext + 0x88u);
             out.walk = walk >= 0.0f && walk <= 1.0f ? walk : 0.0f;
+        } else if (const float special = rs64_ghost_ships_v3() ? rs64_ghost_ships_v3()->special() : -1.0f; special >= 0.0f) {
+            // A hangar ship's special (its S-foils, boost or own clip), 0 rest .. 1 engaged, sent as the S-foils are.
+            out.foil = (uint8_t)std::lround((1.0f - std::min(special, 1.0f)) * 250.0f);
         } else if (ext && rb(rdram, 0x80130B41u) == 0) {
             const float t = std::clamp(rf(rdram, ext + 4u), 0.0f, 1.0f);
             out.foil = (uint8_t)std::lround((1.0f - t) * 250.0f);
@@ -2115,4 +2189,45 @@ extern "C" void rs64_ghost_frame(uint8_t* rdram, recomp_context* ctx)
     }
 
     s.frame++;
+}
+
+// Just before the camera reads view 0's target node (runInMissionFrame 0x800FAAC4): the dead craft's physics rebuilt that node's matrix from its own state after the spectate write, so the camera turned with it instead of with the other player.
+extern "C" void rs64_ghost_spectate_camera(uint8_t* rdram, recomp_context*)
+{
+
+    Ghost& s = g();
+
+    if (!s.spectate_posed)
+    {
+        return;
+    }
+
+    s.spectate_posed = false;
+
+    const uint32_t node = rw(rdram, 0x80138D1Cu);
+
+    if ((node & 0xFF000000u) != 0x80000000u)
+    {
+        return;
+    }
+
+    const PuppetState& p = s.spectate_pose;
+
+    const Vec3 right = {p.down.y * p.fwd.z - p.down.z * p.fwd.y, p.down.z * p.fwd.x - p.down.x * p.fwd.z, p.down.x * p.fwd.y - p.down.y * p.fwd.x};
+    const Vec3* cols[3] = {&right, &p.down, &p.fwd};
+    const uint32_t m = node + 0x28u;
+
+    // Each column keeps its length: the node's matrix carries the craft model's scale.
+    for (int c = 0; c < 3; ++c) {
+        const float x = rf(rdram, m + c * 4 + 0x00), y = rf(rdram, m + c * 4 + 0x0C), z = rf(rdram, m + c * 4 + 0x18);
+        const float len = std::max(std::sqrt(x * x + y * y + z * z), 1e-6f);
+
+        wf(rdram, m + c * 4 + 0x00, cols[c]->x * len);
+        wf(rdram, m + c * 4 + 0x0C, cols[c]->y * len);
+        wf(rdram, m + c * 4 + 0x18, cols[c]->z * len);
+    }
+
+    wf(rdram, m + 0x24u, p.pos.x);
+    wf(rdram, m + 0x28u, p.pos.y);
+    wf(rdram, m + 0x2Cu, p.pos.z);
 }

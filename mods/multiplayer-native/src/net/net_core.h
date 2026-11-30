@@ -14,7 +14,7 @@ constexpr uint8_t kProtocol = 1;
 constexpr size_t kMaxPacket = 1200;
 
 // 1 was the lockstep frame packet and 8 a client objective-write event (both retired); keep them unused.
-enum class Msg : uint8_t { Frame = 1, Launch = 2, Bye = 3, State = 4, Result = 5, Presence = 6, Obj = 7, Damage = 9, Life = 10, Mission = 11, Out = 12, Hello = 13, Pick = 14, Ready = 15, Browse = 16, Skip = 17, BriefingDone = 18, Upgrades = 19, Pickup = 20, Trigger = 21, TowTrip = 22, Shot = 23, Auth = 24, Accept = 25, Continue = 26, TowSeg = 27, Pake1 = 28, Pake2 = 29, Pake3 = 30, Name = 31, Hit = 32, Rules = 33, EndClip = 34, Mod = 35 };
+enum class Msg : uint8_t { Frame = 1, Launch = 2, Bye = 3, State = 4, Result = 5, Presence = 6, Obj = 7, Damage = 9, Life = 10, Mission = 11, Out = 12, Hello = 13, Pick = 14, Ready = 15, Browse = 16, Skip = 17, BriefingDone = 18, Upgrades = 19, Pickup = 20, Trigger = 21, TowTrip = 22, Shot = 23, Auth = 24, Accept = 25, Continue = 26, TowSeg = 27, Pake1 = 28, Pake2 = 29, Pake3 = 30, Name = 31, Hit = 32, Rules = 33, EndClip = 34, Mod = 35, Ship = 36 };
 enum class ByeReason : uint8_t { Finished = 0, Desync = 1, Quit = 2, Mismatch = 3, WrongPassword = 4 };
 
 std::vector<uint8_t> encode_launch(const std::string& header_text);
@@ -143,9 +143,9 @@ bool decode_trigger(const uint8_t* data, size_t n, uint8_t* epoch, uint16_t* eve
 std::vector<uint8_t> encode_shot(uint8_t epoch, const std::string& camera, const std::string& trigger);
 bool decode_shot(const uint8_t* data, size_t n, uint8_t* epoch, std::string* camera, std::string* trigger);
 
-// Ghost co-op, reliable: a player's tow cable tripped the walker with this DAT item index; the other side trips its own copy.
-std::vector<uint8_t> encode_tow_trip(uint8_t epoch, uint16_t item);
-bool decode_tow_trip(const uint8_t* data, size_t n, uint8_t* epoch, uint16_t* item);
+// Ghost co-op, reliable: a player's tow cable tripped the walker with this DAT item index at pos (map space); the other side moves its own copy there and trips it.
+std::vector<uint8_t> encode_tow_trip(uint8_t epoch, uint16_t item, const float (&pos)[3]);
+bool decode_tow_trip(const uint8_t* data, size_t n, uint8_t* epoch, uint16_t* item, float (*pos)[3]);
 
 // Ghost co-op, reliable: friendly fire, the damage this player's shot did to the other player's ship (the receiver applies it to its own craft).
 std::vector<uint8_t> encode_hit(uint8_t epoch, uint16_t damage);
@@ -179,8 +179,12 @@ bool decode_tow_seg(const uint8_t* data, size_t n, TowSeg* out);
 // A received cable the renderer can use: its head inside the receiver's ring of segments, the segment's position and transform finite and in range.
 bool tow_seg_ok(const TowSeg& t, uint32_t ring);
 
-// Network compatibility of this build: bump it whenever two builds can no longer play together. The lobby's HELLO carries it.
-constexpr uint32_t kBuildId = 0x5253000Du;
+#ifndef RS64_NET_VERSION
+#error "RS64_NET_VERSION comes from mods/multiplayer-native/NET_VERSION (mp_net_version in net_libs.cmake)"
+#endif
+
+// Network compatibility of this build: bump NET_VERSION whenever two builds can no longer play together. The lobby's HELLO carries kBuildId.
+constexpr uint32_t kBuildId = RS64_NET_VERSION;
 
 // Lobby handshake, sent once by each side on connect. It decodes whatever the sender's protocol byte, so a mismatch can be reported.
 struct Hello {
@@ -200,6 +204,9 @@ std::vector<uint8_t> encode_hello(const Hello& h);
 bool decode_hello(const uint8_t* data, size_t n, Hello* out);
 
 // Sent by each side once connected (sealed in a password game): the pilot name (3 letters, gGameSettings+7), shown over this player's ship.
+// The ship (a mod's new hangar ship id, up to 15 characters) a READY's craft is, "" for the stock craft.
+std::vector<uint8_t> encode_ship(const std::string& id);
+bool decode_ship(const uint8_t* data, size_t n, std::string* id);
 std::vector<uint8_t> encode_name(const char name[3]);
 bool decode_name(const uint8_t* data, size_t n, char name[3]);
 

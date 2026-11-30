@@ -5,12 +5,14 @@
 #include "net/relay_client.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace rs64::ghost;
@@ -1312,6 +1314,9 @@ bool mp_menus() {
 // What each screen's status slot shows (cleared when the screen re-creates its fonts).
 static std::string s_ms_shown, s_cs_shown;
 
+// Whether the screen on show was built with its status slot: only a screen built in a session has one.
+static bool s_ms_slot = false, s_cs_slot = false;
+
 // A status line on a screen font's extra slot (the screen's fontAlloc hook adds it in a session): setFontTextSlot(font, str, slot, x = -0x100 centred, y), alpha 0x80061C74. Callers use y = -0x7C on mission select (just under the title, above the hologram) and -0x70 on craft select (under its hint line).
 void show_status(uint8_t* rdram, recomp_context* ctx, uint32_t font, uint32_t slot, int y, const std::string& text, std::string* shown)
 {
@@ -1377,6 +1382,7 @@ extern "C" void rs64_lobby_mission_select_init(uint8_t* rdram, recomp_context* c
 
         // A new round: the client's craft comes with its next READY.
         s.remote_craft = -1;
+        s.remote_ship.clear();
 
         if (test_unlock > (long)(uint32_t)ctx->r6) {
             ctx->r6 = (gpr)test_unlock;
@@ -1402,7 +1408,7 @@ extern "C" void rs64_lobby_mission_select_init(uint8_t* rdram, recomp_context* c
 constexpr int64_t kLeftNoticeMs = 1500;
 constexpr int64_t kLeftExitMs = 8000;
 
-static bool partner_left_exit(uint8_t* rdram, recomp_context* ctx, uint32_t pressed, uint32_t font, uint32_t slot, int y, std::string* shown)
+static bool partner_left_exit(uint8_t* rdram, recomp_context* ctx, uint32_t pressed, bool has_slot, uint32_t font, uint32_t slot, int y, std::string* shown)
 {
 
     Ghost& s = g();
@@ -1419,7 +1425,10 @@ static bool partner_left_exit(uint8_t* rdram, recomp_context* ctx, uint32_t pres
         return false;
     }
 
-    show_status(rdram, ctx, font, slot, y, s.partner_left_text, shown);
+    // A partner who left while the screen was loading leaves no slot to write the notice into; writing there crashes. The screen still backs out.
+    if (has_slot) {
+        show_status(rdram, ctx, font, slot, y, s.partner_left_text, shown);
+    }
 
     uint32_t p = 0;
 
@@ -1435,7 +1444,28 @@ static bool partner_left_exit(uint8_t* rdram, recomp_context* ctx, uint32_t pres
 // The level select's font 2 gets a third slot for the status line (fontAlloc at 0x800AF0D0, a2 = slot count).
 extern "C" void rs64_lobby_mission_select_fonts(recomp_context* ctx) {
 
-    if (mp_menus())
+    // ROGUESQ_MP_TEST_LEAVE_WAIT=1: the first time here, the client holds until the host's leave arrives (up to 5 s), so it lands while the screen loads.
+    static const bool test_leave_wait = recomp::dbg::env_on("ROGUESQ_MP_TEST_LEAVE_WAIT");
+    static bool s_leave_waited = false;
+
+    if (test_leave_wait && !s_leave_waited && g().player == 1) {
+        s_leave_waited = true;
+        const uint32_t t0 = now_ms32();
+
+        fprintf(stderr, "[lobby] test: waiting for the host to leave\n");
+
+        while (mp_menus() && now_ms32() - t0 < 5000u)
+        {
+            drain();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        fprintf(stderr, "[lobby] test: leave wait over, %s\n", mp_menus() ? "host still here" : "host left");
+    }
+
+    s_ms_slot = mp_menus();
+
+    if (s_ms_slot)
     {
         ctx->r6 = 3;
 
@@ -1456,7 +1486,7 @@ extern "C" void rs64_lobby_mission_select_tick(uint8_t* rdram, recomp_context* c
         drain();
     }
 
-    if (partner_left_exit(rdram, ctx, 0x8013A960u + 4u * rb(rdram, 0x800CDAC8u), 2, 2, -0x7C, &shown))
+    if (partner_left_exit(rdram, ctx, 0x8013A960u + 4u * rb(rdram, 0x800CDAC8u), s_ms_slot, 2, 2, -0x7C, &shown))
     {
         return;
     }
@@ -1550,6 +1580,7 @@ extern "C" void rs64_lobby_mission_select_tick(uint8_t* rdram, recomp_context* c
 // initMission right after choosePlayerCraftAssets (0x800FA5BC, still the load phase): the other player's craft as the puppet. Its wingman mesh is loaded the way the level's
 // wingman loader does it (isHobObjectLoaded 0x80056DA4; else sprintf "pl_crafts/%s" @0x8003BB5C, load_hmt_and_hob 0x8005645C(path, 0, 1, 0), loadCraftShadowTextures 0x8006B710).
 static int s_puppet_model = -1;
+static std::string s_puppet_ship;
 
 // Loads the model name from path (the asset name; pl_crafts/<name> when path is null) unless the level has it. False: already loaded, or no room for the strings.
 static bool load_model(uint8_t* rdram, recomp_context* ctx, const char* name, const char* path)
@@ -1629,6 +1660,41 @@ extern "C" void rs64_ghost_craft_assets(uint8_t* rdram, recomp_context* ctx)
     }
 
     s_puppet_model = m;
+    s_puppet_ship.clear();
+
+    // Their new hangar ship, when a mod here installs it too; else the puppet is its craft's wingman.
+    if (!s.remote_ship.empty() && rs64_ghost_ships() && rs64_ghost_ships()->has(s.remote_ship.c_str()))
+    {
+        const std::string path = "pl_crafts/" + s.remote_ship;
+
+        load_model(rdram, ctx, s.remote_ship.c_str(), path.c_str());
+        s_puppet_ship = s.remote_ship;
+
+        fprintf(stderr, "[coop] loaded %s for the other player's ship\n", path.c_str());
+    }
+}
+
+// The other player's ship id the puppet draws, "" for its wingman model.
+extern "C" const char* rs64_ghost_puppet_ship(void) {
+    return s_puppet_ship.c_str();
+}
+
+// The base's ships service (include/rs64/ships.h), null on an older host.
+extern "C" const rs64_ships* rs64_ghost_ships(void)
+{
+
+    static const auto* svc = (const rs64_ships*)rs64::mp::service(RS64_SHIPS_SERVICE);
+
+    return svc;
+}
+
+// The ships service when it has the special position and puppet posing (version 3), else null.
+extern "C" const rs64_ships* rs64_ghost_ships_v3(void)
+{
+
+    const rs64_ships* svc = rs64_ghost_ships();
+
+    return svc && svc->version >= 3 && svc->size >= sizeof(rs64_ships) ? svc : nullptr;
 }
 
 // The puppet's wingman model for this mission (-1: use the level's).
@@ -1639,6 +1705,8 @@ extern "C" int rs64_ghost_puppet_model(void) {
 // Craft select init: font 2 gets a fourth slot for the status line (fontAlloc at 0x800AAC44, a2 = slot count), and this player has not picked yet.
 extern "C" void rs64_lobby_craft_select_init(recomp_context* ctx) {
 
+    s_cs_slot = false;
+
     Ghost& s = g();
 
     if (!mp_menus())
@@ -1647,6 +1715,7 @@ extern "C" void rs64_lobby_craft_select_init(recomp_context* ctx) {
     }
 
     ctx->r6 = 4;
+    s_cs_slot = true;
     s.skip_tag = (uint16_t)((s.skip_tag & 0xFF00u) + 0x100u);
     s.crawl_over = false;
     s.craft.back();
@@ -1669,7 +1738,7 @@ extern "C" void rs64_lobby_craft_select_tick(uint8_t* rdram, recomp_context* ctx
         drain();
     }
 
-    if (partner_left_exit(rdram, ctx, 0x8013A960u + 4u * rb(rdram, 0x800CD6D0u), 2, 3, -0x70, &shown))
+    if (partner_left_exit(rdram, ctx, 0x8013A960u + 4u * rb(rdram, 0x800CD6D0u), s_cs_slot, 2, 3, -0x70, &shown))
     {
         return;
     }
@@ -1710,13 +1779,17 @@ extern "C" void rs64_lobby_craft_select_tick(uint8_t* rdram, recomp_context* ctx
         ww(rdram, 0x800CD714u, 0);
     }
 
-    // updateHangarBayScene takes A/Start only with the bay at rest (0x800CD6CC) and the craft's bit in the allowed mask 0x800CD6D8 (bay table 0x800CC40C [0x800CD6E8]); a denied press passes through to its deny sound.
-    const bool pickable = rb(rdram, 0x800CD6CCu) == 0 && ((rw(rdram, 0x800CD6D8u) >> (rb(rdram, 0x800CC40Cu + rb(rdram, 0x800CD6E8u)) & 31u)) & 1u) != 0;
+    // updateHangarBayScene takes A/Start only with the bay at rest (0x800CD6CC) and the craft's bit in the allowed mask 0x800CD6D8; the craft is read by bay (0x800CD6E4), through the ships service where it offers bay_craft (its table moves to host RAM with the new hangar ships), else from 0x800CC3F8. A denied press passes through to its deny sound.
+    const rs64_ships* ships = rs64_ghost_ships();
+    const uint32_t bay = rb(rdram, 0x800CD6E4u);
+    const int here = ships && ships->version >= 2 && ships->size >= sizeof(rs64_ships) ? ships->bay_craft((int)bay) : (int)rb(rdram, 0x800CC3F8u + bay);
+    const bool pickable = rb(rdram, 0x800CD6CCu) == 0 && here >= 0 && ((rw(rdram, 0x800CD6D8u) >> ((uint32_t)here & 31u)) & 1u) != 0;
 
     if (s.craft.local < 0 && (p & 0x9000u) && pickable) {
-        const int c = rb(rdram, 0x800CC3F8u + rb(rdram, 0x800CD6E4u));
+        const int c = here;
         s.craft.pick(c);
         s.link.send(rs64::net::encode_ready((uint8_t)c), true);
+        s.link.send(rs64::net::encode_ship(rs64_ghost_ships() ? rs64_ghost_ships()->shown() : ""), true);
 
         fprintf(stderr, "[lobby] picked craft %d, waiting for partner\n", c);
         p &= ~0x9000u;

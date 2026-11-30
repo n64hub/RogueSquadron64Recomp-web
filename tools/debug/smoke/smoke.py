@@ -1,6 +1,6 @@
 """Visual + stat smoke test: every target in manifest.toml captured on exact frames, then compared with a baseline run.
 
-  python tools/debug/smoke/smoke.py run [--tag current] [--sections levels,changes,menus,pause,cutscenes,perf] [--filter level00] [--build Release] [--speed 16] [--platforms windows]
+  python tools/debug/smoke/smoke.py run [--tag current] [--sections boot,levels,changes,menus,pause,cutscenes,perf,memory,camera] [--filter level00] [--build Release] [--speed 16] [--platforms windows]
   python tools/debug/smoke/smoke.py compare [--baseline baseline] [--tag current] [--platforms windows]
   python tools/debug/smoke/smoke.py clean
 
@@ -10,7 +10,8 @@ the game state, draw counts, frame times and (in missions) player, camera, wingm
 Make a baseline with `run --tag baseline`. Frame times in the other sections run at --speed; the perf section measures each repo video preset at real speed.
 """
 import argparse
-import html
+import concurrent.futures
+import fnmatch
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import traceback
@@ -27,7 +29,7 @@ from PIL import Image, ImageChops
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "mcp"))
 
-from rs64_mcp import REPO, Game, MissionEnded, symbol_table  # noqa: E402
+from rs64_mcp import REPO, WINDOWS, Game, GameError, MissionEnded, symbol_table  # noqa: E402
 
 BUILDS = os.path.join(REPO, "build")
 STAGE = os.path.join(REPO, "build", "Smoke")
@@ -36,9 +38,12 @@ OUT = os.path.join(REPO, "dumps", "smoke")
 # invincibility: an unflown craft would otherwise crash (the Trench Run walls) and stop the chain on a game over.
 MODS = ["display-settings", "controls-menu", "quit-prompt", "larger_object_pool.nrm", "invincibility.nrm"]
 MOD_IDS = ["display-settings", "controls-menu", "quit-prompt", "larger_object_pool", "invincibility"]
-SECTIONS = ["levels", "changes", "menus", "pause", "cutscenes", "perf"]
-# The folder under build/ each platform is staged into and launched from (rs64_mcp Game.launch); None = no launcher yet. Linux runs the WSL Release build
-# (LINUX_BUILD in the default distro's home, configured with -DRS64_MCP=ON) under WSL; Android runs the installed APK (gradlew assembleRelease -Prs64Mcp=ON) on ANDROID_SERIAL
+SECTIONS = ["boot", "levels", "changes", "menus", "pause", "cutscenes", "perf", "memory", "camera"]
+
+# Each launch resets the shared staged profile and copies it, so two games launching at once take turns.
+LAUNCH_LOCK = threading.Lock()
+# The folder under build/ each platform is staged into and launched from (rs64_mcp Game.launch); None = no launcher yet. On a Linux host, linux runs the host's own build;
+# from Windows it runs the WSL Release build (LINUX_BUILD in the default distro's home, configured with -DRS64_MCP=ON) under WSL. Android runs the installed APK (gradlew assembleRelease -Prs64Mcp=ON) on ANDROID_SERIAL
 # or the one device adb sees.
 PLATFORMS = {"windows": "Smoke", "linux": "SmokeLinux", "android": "SmokeAndroid", "pi": "SmokePi"}
 LINUX_BUILD = "rs64-build-release"
@@ -56,12 +61,15 @@ WINGMAN_UPDATE = symbol_table()["npcWingmanUpdate"]
 PIXEL_DELTA = 64
 CONTROL = "control"
 FAULTS = ("Assertion", "Access violation", "SEH caught", "null-call", "[hle-seh]")
+COMBOS_SEEN = "shader_combos_seen.txt"
+COMBOS_MISSING = "shader_combos_missing.txt"
+SHIPPED_COMBOS = os.path.join(REPO, "tools", "d3d11", "shader_combos.txt")
 MENU_DONE = r"\[nav\] menu: path done"
 NAV_STUCK = r"\[nav\] stuck"
 
 
 def stage(build):
-    """Copies the platform's game and the Windows build's ROM and mods (data and .nrm mods are the same on every platform) into STAGE."""
+    """Copies the platform's game and the host build's ROM and mods (data and .nrm mods are the same on every platform) into STAGE."""
 
     global STAGE
 
@@ -75,10 +83,11 @@ def stage(build):
     src_dir = os.path.join(BUILDS, build)
 
     for name in os.listdir(src_dir):
-        if name.endswith(".z64") or (platform == "windows" and (name.endswith(".dll") or name in ("RogueSquadron64Recomp.exe", "RogueSquadron64Recomp.pdb"))):
+        if name.endswith(".z64") or (platform == "windows" and (name.endswith(".dll") or name in ("RogueSquadron64Recomp.exe", "RogueSquadron64Recomp.pdb"))) \
+                or (platform == "linux" and not WINDOWS and name == "RogueSquadron64Recomp"):
             shutil.copy2(os.path.join(src_dir, name), STAGE)
 
-    if platform in ("linux", "pi"):
+    if platform == "pi" or (platform == "linux" and WINDOWS):
         linux_dir = subprocess.run(["wsl.exe", "-e", "bash", "-lc", f"wslpath -w ~/{PI_BUILD if platform == 'pi' else LINUX_BUILD}"], capture_output=True).stdout.decode("utf-8", "replace").replace("\0", "").strip()
         shutil.copy2(os.path.join(linux_dir, "RogueSquadron64Recomp"), STAGE)
 
@@ -192,10 +201,10 @@ def shot(game, out_dir, name, mission):
         json.dump(record, f, indent=1)
 
 
-def session(out, env, body, speed, record=None, settings=None):
-    """One launch: body(game) moves game.target_dir along as it shoots. A failure, or faults in the log, is written into the target it was on; returns False on failure."""
+def session(out, env, body, speed, record=None, settings=None, isolate=False):
+    """One launch: body(game) moves game.target_dir along as it shoots. A failure, or faults in the log, is written into the target it was on; returns False on failure.
+    isolate runs the game in its own copy of the staged folder, so another game can run at the same time."""
 
-    reset_profile()
     game = Game()
     game.target_dir = out
 
@@ -204,6 +213,10 @@ def session(out, env, body, speed, record=None, settings=None):
                 "ROGUESQ_LS_GOD": "1"}
     full_env.update(env)
     error = None
+
+    # Every session appends the shader combinations it draws; run() checks them against the shipped D3D11 list.
+    if platform == "windows":
+        full_env["ROGUESQ_RECORD_SHADER_COMBOS"] = os.path.join(out, COMBOS_SEEN)
 
     # A Pi 4 crawls through the boot at the pinned profile's 3X, so it runs the low video preset (native resolution, 30 fps, vsync off).
     if platform == "pi" and settings is None:
@@ -214,7 +227,10 @@ def session(out, env, body, speed, record=None, settings=None):
     os.makedirs(out, exist_ok=True)
 
     try:
-        game.launch(config, full_env, record=record, settings=settings, platform="ssh" if platform == "pi" else platform)
+        with LAUNCH_LOCK:
+            reset_profile()
+            game.launch(config, full_env, record=record, settings=settings, platform="ssh" if platform == "pi" else platform, isolate=isolate)
+
         body(game)
     except Exception:
         error = traceback.format_exc()
@@ -223,8 +239,12 @@ def session(out, env, body, speed, record=None, settings=None):
 
     os.makedirs(game.target_dir, exist_ok=True)
 
-    with open(game.log_path, "rb") as f:
-        lines = f.read().decode("utf-8", "replace").splitlines()
+    lines = []
+
+    # A launch that fails before the game starts leaves no log; its error goes to error.txt below.
+    if game.log_path and os.path.isfile(game.log_path):
+        with open(game.log_path, "rb") as f:
+            lines = f.read().decode("utf-8", "replace").splitlines()
 
     # A fault line and the stack frames ("  [ n] ...") printed under it.
     bad = []
@@ -247,6 +267,10 @@ def session(out, env, body, speed, record=None, settings=None):
         with open(os.path.join(game.target_dir, "error.txt"), "a", encoding="utf-8") as f:
             f.write(error + "\n" + game.log_tail(60) + "\n")
 
+        # The whole log of a failed launch, since the cause is often far above the tail.
+        if lines:
+            shutil.copy(game.log_path, os.path.join(game.target_dir, "game.log"))
+
     for leftover in (record, record and record + ".hash"):
         if leftover and os.path.exists(leftover):
             os.remove(leftover)
@@ -257,17 +281,26 @@ def session(out, env, body, speed, record=None, settings=None):
     return error is None
 
 
-def enter(game, target_dir):
+def enter(game, target_dir, clear=True):
 
     game.target_dir = target_dir
     os.makedirs(target_dir, exist_ok=True)
 
+    # A target shared by several launches clears its notes only on the first, so a later launch keeps an earlier one's failure.
+    if not clear:
+        return
+
+    # A rerun target keeps none of an earlier run's failure notes.
+    for name in ("error.txt", "faults.txt", "skipped.txt", "ended.txt", "game.log"):
+        if os.path.exists(os.path.join(target_dir, name)):
+            os.remove(os.path.join(target_dir, name))
+
 
 def hold(game, clock, shots, mission, after_restart=False):
-    """Hold on each (frame, suffix, action) of `clock` in turn; action(game), if any, runs on the held frame before stepping on. Shots are named mission-<frame> on the ls clock."""
+    """Hold on each (frame, suffix, action) of `clock` in turn; action(game), if any, runs on the held frame before stepping on. Shots are named mission-<frame> on the ingame clock."""
 
     prev = None
-    name = "mission" if clock == "ls" else clock
+    name = "mission" if clock == "ingame" else clock
 
     for frame, suffix, action in shots:
         if action:
@@ -292,14 +325,32 @@ def tap(game, buttons, wait):
     """Press for 2 frames from a held frame, then hold again `wait` lockstep frames later."""
 
     game.call("press", {"buttons": buttons, "frames": 2})
-    game.call("step", {"frames": wait, "clock": "ls", "timeout_s": 120}, 135)
+    game.call("step", {"frames": wait, "clock": "ingame", "timeout_s": 120}, 135)
+
+
+def select_pause_page(game, step, page):
+    """Puts the pause menu's cursor on the entry that opens `step`; False, noted in skipped.txt, when this platform's menu has no such entry
+    (RAY TRACING needs ray queries, which WSL's Dozen driver has none of)."""
+
+    try:
+        game.call("pause_menu", {"page": step})
+    except GameError as e:
+        if "no entry on the open pause page" not in str(e):
+            raise
+
+        with open(os.path.join(game.target_dir, "skipped.txt"), "a", encoding="utf-8") as f:
+            f.write(f"pause page {page}: not on this platform's pause menu\n")
+
+        return False
+
+    return True
 
 
 def pause_settings_cycle(game, at, pages, skip):
     """Held at lockstep frame `at`, pause and open each pause page path (as in pause_chain), then step every setting row through all its values with A,
     one shot per value (pause-<page>-<key>-NN), until it is back where it started; B and START return to the game. Rows in `skip` are left alone."""
 
-    game.call("pause_at", {"clock": "ls", "frame": at, "timeout_s": 240}, 255)
+    game.call("pause_at", {"clock": "ingame", "frame": at, "timeout_s": 240}, 255)
 
     # START can land on a fly-in or skip-intro prompt instead of pausing, and a page can take an extra press to close, so go by the page the game reports.
     for _ in range(8):
@@ -312,20 +363,26 @@ def pause_settings_cycle(game, at, pages, skip):
 
     for page in pages:
         path = [int(s) if s.isdigit() else s for s in str(page).split("/")]
+        offered = True
 
         for step in path:
             before = game.call("pause_menu", {})["page"]
 
+            if not select_pause_page(game, step, page):
+                offered = False
+                break
+
             for _ in range(4):
-                game.call("pause_menu", {"page": step})
                 tap(game, ["a"], PAUSE_SETTLE)
 
                 if game.call("pause_menu", {})["page"] != before:
                     break
+
+                game.call("pause_menu", {"page": step})
             else:
                 raise RuntimeError(f"A did not open {step} on the way to {page}")
 
-        rows = game.call("pause_menu", {})["rows"]
+        rows = game.call("pause_menu", {})["rows"] if offered else []
 
         for k, row in enumerate(rows):
             key = row["key"]
@@ -364,14 +421,14 @@ def pause_settings_cycle(game, at, pages, skip):
 def pause_chain(out, level, at, pages, frames, speed):
     """Every pause page in one fixed-step mission: held on lockstep frame `at`, START opens the root, and each page path ("1/display": a page id or mod page
     name per level) is opened from the root on held frames (MCP pause_menu sets the cursor, then A) and shot `frames` lockstep frames later; B per level goes back
-    to the root. The ls clock runs on while paused, so every shot is frame-exact."""
+    to the root. The ingame clock runs on while paused, so every shot is frame-exact."""
 
     settle = PAUSE_SETTLE
     press = tap
 
     def body(game):
 
-        game.call("pause_at", {"clock": "ls", "frame": at, "timeout_s": 240}, 255)
+        game.call("pause_at", {"clock": "ingame", "frame": at, "timeout_s": 240}, 255)
         press(game, ["start"], settle)
 
         for page in pages:
@@ -379,17 +436,28 @@ def pause_chain(out, level, at, pages, frames, speed):
 
             enter(game, os.path.join(out, f"pause_{level}_{str(page).replace('/', '-')}"))
 
+            opened = 0
+
             for i, step in enumerate(path):
-                game.call("pause_menu", {"page": step})
+                if not select_pause_page(game, step, page):
+                    break
+
                 press(game, ["a"], frames[0] if i == len(path) - 1 else settle)
+                opened += 1
+
+            if opened < len(path):
+                for _ in range(opened):
+                    press(game, ["b"], settle)
+
+                continue
 
             if not path:
-                game.call("step", {"frames": frames[0], "clock": "ls", "timeout_s": 120}, 135)
+                game.call("step", {"frames": frames[0], "clock": "ingame", "timeout_s": 120}, 135)
 
             shot(game, game.target_dir, f"pause-{frames[0]:06d}", False)
 
             for prev, frame in zip(frames, frames[1:]):
-                game.call("step", {"frames": frame - prev, "clock": "ls", "timeout_s": 120}, 135)
+                game.call("step", {"frames": frame - prev, "clock": "ingame", "timeout_s": 120}, 135)
                 shot(game, game.target_dir, f"pause-{frame:06d}", False)
 
             for _ in path:
@@ -454,7 +522,24 @@ def change_chain(specs, at, settle=30):
     return shots
 
 
-def level_chain(out, ids, frames, speed, pause_pages=(), pause_skip=()):
+def boot_run(out, clocks, speed):
+    """The power-on sequence in one launch with no boot target: each {clock: [frames]} entry of the manifest's [boot], in order, held with its own
+    pause_at (a step after a hold lands late on the cutscene clock) and shot as <clock>-<frame>."""
+
+    def body(game):
+
+        enter(game, os.path.join(out, "boot"))
+
+        for clock, frames in clocks.items():
+            for frame in frames:
+                game.call("pause_at", {"clock": clock, "frame": frame, "timeout_s": 240}, 255)
+                shot(game, game.target_dir, f"{clock.replace('.', '_')}-{frame:06d}", False)
+                game.call("resume")
+
+    session(out, {"ROGUESQ_CINE_FASTFWD": "0"}, body, speed)
+
+
+def level_chain(out, ids, frames, speed, pause_pages=(), pause_skip=(), record_name="levels.rec", isolate=False):
     """Every level in one launch: each mission is held for its shots, its pause settings pages cycled (pause_settings_cycle), then aborted to SELECT LEVEL
     and the next one started (ROGUESQ_NAV_CHAIN). A level that fails is skipped and the chain relaunched at the one after it."""
 
@@ -470,7 +555,7 @@ def level_chain(out, ids, frames, speed, pause_pages=(), pause_skip=()):
 
                 # A mission that ends on its own (won or lost) before its shots are done is not a failure: the nav walks its results to the next level.
                 try:
-                    hold(game, "ls", [(f, "", None) for f in frames], True, after_restart=i > 0)
+                    hold(game, "ingame",[(f, "", None) for f in frames], True, after_restart=i > 0)
 
                     if pause_pages:
                         pause_settings_cycle(game, frames[-1] + 30, pause_pages, pause_skip)
@@ -484,7 +569,7 @@ def level_chain(out, ids, frames, speed, pause_pages=(), pause_skip=()):
                     game.call("nav", {"next_level": levels[i + 1]})
 
         env = {"ROGUESQ_BOOT_TARGET": f"abort:{remaining[0]}", "ROGUESQ_NAV_CHAIN": "1", "ROGUESQ_LS_EACH_MISSION": "1"}
-        session(out, env, body, speed, os.path.join(out, "levels.rec"))
+        session(out, env, body, speed, os.path.join(out, record_name), isolate=isolate)
         remaining = remaining[len(done) + 1:]
 
 
@@ -527,18 +612,30 @@ def menu_chain(out, paths, frames, speed, cheats=""):
             for i, path in enumerate(todo):
                 enter(game, os.path.join(out, menu_folder(path)))
 
-                if i == 0:
-                    hold_nav(game, frames, None)
-                else:
-                    current = game.call("setting", {})
+                try:
+                    if i == 0:
+                        hold_nav(game, frames, None)
+                    else:
+                        current = game.call("setting", {})
 
-                    for key, v in snapshot.items():
-                        if current[key]["value"] != v["value"]:
-                            step_setting(game, key, v["value"])
+                        for key, v in snapshot.items():
+                            if current[key]["value"] != v["value"]:
+                                step_setting(game, key, v["value"])
 
-                    after = game.call("frame_info")["restarts"].get("nav", 0)
-                    game.call("nav", {"menu": path})
-                    hold_nav(game, frames, after)
+                        after = game.call("frame_info")["restarts"].get("nav", 0)
+                        game.call("nav", {"menu": path})
+                        hold_nav(game, frames, after)
+                except Exception:
+                    missing = next((line for line in game.log_tail(60).splitlines() if "[nav] stuck: no entry" in line), None)
+
+                    if missing is None:
+                        raise
+
+                    # A page this platform's menu lacks (RAY TRACING without ray queries) is skipped, not failed; the chain relaunches at the next path.
+                    with open(os.path.join(game.target_dir, "skipped.txt"), "a", encoding="utf-8") as f:
+                        f.write(f"menu {path}: not on this platform's menu ({missing.strip()})\n")
+
+                    return
 
                 done.append(path)
 
@@ -615,9 +712,17 @@ def run(args):
 
     config = PLATFORMS[args.platform]
     platform = args.platform
+
+    # The emulator's 4 cores starve the MCP bridge at 16x (no ping reply in 10 s); 4x keeps it answering.
+    speed = args.speed or (4 if platform == "android" else 16)
     stage(args.build)
     out = os.path.join(OUT, args.tag, args.platform)
     sections = args.sections.split(",")
+
+    for name in (COMBOS_SEEN, COMBOS_MISSING):
+        if os.path.exists(os.path.join(out, name)):
+            os.remove(os.path.join(out, name))
+
     wanted = (lambda name: any(f in name for f in args.filter.split(",")))
 
     def one_level(level, shots, pause_pages=(), folder="level"):
@@ -625,17 +730,34 @@ def run(args):
         def body(game):
 
             enter(game, os.path.join(out, f"{folder}{level:02d}"))
-            hold(game, "ls", shots, True)
+            hold(game, "ingame",shots, True)
 
             if pause_pages:
                 pause_settings_cycle(game, shots[-1][0] + 30, pause_pages, m["levels"].get("pause_skip", ()))
 
-        session(out, {"ROGUESQ_BOOT_TARGET": f"level:{level}"}, body, args.speed, os.path.join(out, "level.rec"))
+        session(out, {"ROGUESQ_BOOT_TARGET": f"level:{level}"}, body, speed, os.path.join(out, "level.rec"))
+
+    if "boot" in sections and wanted("boot"):
+        boot_run(out, m["boot"], speed)
 
     # Level 20 (CHICKEN) skips the front end, so it can't be reached from SELECT LEVEL and gets a launch of its own.
     if "levels" in sections:
         ids = [i for i in m["levels"]["ids"] if wanted(f"level{i:02d}")]
-        level_chain(out, [i for i in ids if i != 20], m["levels"]["frames"], args.speed, m["levels"].get("pause_pages", ()), m["levels"].get("pause_skip", ()))
+        chain = [i for i in ids if i != 20]
+        level_args = (m["levels"]["frames"], speed, m["levels"].get("pause_pages", ()), m["levels"].get("pause_skip", ()))
+
+        # On Windows two games, each in its own copy of the game folder, play half the levels at once; the MCP runs a second game only there.
+        if platform == "windows" and len(chain) > 1:
+            halves = [chain[:len(chain) // 2], chain[len(chain) // 2:]]
+            threads = [threading.Thread(target=level_chain, args=(out, half, *level_args, f"levels_{n}.rec", True)) for n, half in enumerate(halves)]
+
+            for t in threads:
+                t.start()
+
+            for t in threads:
+                t.join()
+        elif chain:
+            level_chain(out, chain, *level_args)
 
         if 20 in ids:
             one_level(20, [(f, "", None) for f in m["levels"]["frames"]], m["levels"].get("pause_pages", ()))
@@ -653,21 +775,21 @@ def run(args):
         paths = [p for p in m["menus"]["paths"] if wanted(menu_folder(p))]
 
         if paths:
-            menu_chain(out, paths, m["menus"]["frames"], args.speed, m["menus"].get("cheats", ""))
+            menu_chain(out, paths, m["menus"]["frames"], speed, m["menus"].get("cheats", ""))
 
     if "pause" in sections:
         p = m["pause"]
         pages = [page for page in p["pages"] if wanted(f"pause_{p['level']}_{page}")]
 
         if pages:
-            pause_chain(out, p["level"], p["at"], pages, p["frames"], args.speed)
+            pause_chain(out, p["level"], p["at"], pages, p["frames"], speed)
 
     # Without the passcode, one launch per cutscene frame: the cutscene clock runs on wall time, so a step after a hold lands late.
     if "cutscenes" in sections:
         cs = m["cutscenes"]
 
         if cs.get("cheats"):
-            cutscene_chain(out, cs["cheats"], cs["viewer_path"], cs["frames"], args.speed)
+            cutscene_chain(out, cs["cheats"], cs["viewer_path"], cs["frames"], speed)
         else:
             for scene in cs["ids"]:
                 name = f"cutscene_{scene.replace(',', '_')}"
@@ -678,15 +800,137 @@ def run(args):
                         enter(game, os.path.join(out, name))
                         hold(game, "cutscene", [(frame, "", None)], False)
 
-                    session(out, {"ROGUESQ_BOOT_TARGET": f"cutscene:{scene}"}, cutscene_body, args.speed)
+                    session(out, {"ROGUESQ_BOOT_TARGET": f"cutscene:{scene}"}, cutscene_body, speed)
 
-    if "perf" in sections:
+    # WSL's frame rates go through Dozen onto Direct3D 12, so they say little about Linux, and its relaunch per preset was a third of the run; --sections perf still runs it.
+    if "perf" in sections and not (platform == "linux" and WINDOWS and args.sections == ",".join(SECTIONS)):
         p = m["perf"]
 
         for level in p["levels"]:
             for preset in p["presets"]:
                 if wanted(f"perf_level{level:02d}_{preset}"):
                     perf_run(out, level, preset, p["at"], p["seconds"])
+
+    # shortcut: the host's own game only (GetProcessMemoryInfo or /proc by pid), add adb or ssh readers when another platform needs it.
+    if "memory" in sections and (platform == "windows" or (platform == "linux" and not WINDOWS)):
+        mem = m["memory"]
+
+        if wanted(f"memory_level{mem['level']:02d}"):
+            memory_run(out, mem["level"], mem["loops"], mem["at"], speed)
+
+    if "camera" in sections:
+        cam = m["camera"]
+
+        for run_spec in cam["runs"]:
+            if not wanted(f"camera_level{run_spec['level']:02d}_craft{run_spec['craft']:02d}"):
+                continue
+
+            for rate in cam["rates"]:
+                camera_run(out, run_spec["level"], run_spec["craft"], run_spec.get("cheats", ""), run_spec.get("at", cam["at"]), rate, cam, speed)
+
+    report_combos(out)
+
+
+def report_combos(out):
+    """Writes the combinations the run drew that tools/d3d11/shader_combos.txt lacks to shader_combos_missing.txt, in the list's own format."""
+
+    seen_path = os.path.join(out, COMBOS_SEEN)
+
+    if not os.path.exists(seen_path):
+        return
+
+    def lines(path):
+
+        with open(path, encoding="utf-8") as f:
+            return {line.strip().upper() for line in f if line.strip()}
+
+    seen = lines(seen_path)
+    missing = sorted(seen - lines(SHIPPED_COMBOS))
+
+    with open(os.path.join(out, COMBOS_MISSING), "w", encoding="utf-8") as f:
+        f.writelines(line + "\n" for line in missing)
+
+    print(f"shader combos: {len(seen)} drawn, {len(missing)} not in tools/d3d11/shader_combos.txt (listed in {COMBOS_MISSING})")
+
+
+def private_bytes(pid):
+    """The process's committed private memory (PrivateUsage), which RT64's GPU allocations count toward too.
+    On Linux, resident plus swapped memory (Rss + Swap), which counts the GPU memory the process has mapped."""
+
+    if not WINDOWS:
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            fields = dict(line.split()[:2] for line in f if line.split()[0] in ("Rss:", "Swap:"))
+
+        return (int(fields["Rss:"]) + int(fields["Swap:"])) * 1024
+
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD)] + [(n, ctypes.c_size_t) for n in (
+            "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage", "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+            "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage", "PrivateUsage")]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+
+    if not handle:
+        raise RuntimeError(f"could not open pid {pid}")
+
+    try:
+        c = Counters()
+        c.cb = ctypes.sizeof(c)
+
+        if not kernel32.K32GetProcessMemoryInfo(wintypes.HANDLE(handle), ctypes.byref(c), c.cb):
+            raise RuntimeError(f"GetProcessMemoryInfo failed for pid {pid}")
+
+        return c.PrivateUsage
+    finally:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def memory_run(out, level, loops, at, speed):
+    """One launch that plays `level` `loops` times through the nav chain, reading the game's private bytes on mission frame `at` of each loop into
+    memory_level<id>/memory.json. A leak shows as growth from loop to loop."""
+
+    path = os.path.join(out, f"memory_level{level:02d}", "memory.json")
+
+    def body(game):
+
+        enter(game, os.path.dirname(path))
+        samples = []
+
+        for i in range(loops):
+            game.call("pause_at", {"clock": "ingame", "frame": at, "timeout_s": 240, "next": i > 0}, 255)
+            samples.append(private_bytes(game.proc.pid))
+
+            with open(path, "w") as f:
+                json.dump({"at": at, "private_bytes": samples}, f, indent=1)
+
+            print(f"memory loop {i + 1}/{loops}: {samples[-1] / 2**20:.0f} MB", flush=True)
+            game.call("resume")
+
+            if i + 1 < loops:
+                game.call("nav", {"next_level": level})
+
+    env = {"ROGUESQ_BOOT_TARGET": f"abort:{level}", "ROGUESQ_NAV_CHAIN": "1", "ROGUESQ_LS_EACH_MISSION": "1"}
+    session(out, env, body, speed, os.path.join(out, "memory.rec"))
+
+
+def memory_growth(samples):
+    """Median MB per loop that private bytes grow from the third loop on (the first two fill caches), or None below four loops.
+    A leak grows every loop; the GPU allocator keeping a block it added (~64 MB, once, on the hangar visit that outgrows its blocks) is one step and leaves the median alone."""
+
+    steps = sorted(b - a for a, b in zip(samples[2:], samples[3:]))
+
+    if not steps:
+        return None
+
+    mid = len(steps) // 2
+    median = steps[mid] if len(steps) % 2 else (steps[mid - 1] + steps[mid]) / 2
+
+    return median / 2**20
 
 
 def perf_run(out, level, preset, at, seconds):
@@ -714,7 +958,108 @@ def perf_run(out, level, preset, at, seconds):
     session(out, {"ROGUESQ_BOOT_TARGET": f"level:{level}", "ROGUESQ_FIXED_STEP": "0"}, body, 1, settings=settings)
 
 
+PLAYER_POS = 0x80137DC0
+
+
+def camera_distance(game):
+    """Distance from the drawn camera's world position to player 1's craft, and the craft's position."""
+
+    cam = struct.unpack(">I", read(game, CAMERA_PTR, 4))[0]
+
+    if not ptr_ok(cam):
+        return None, None
+
+    c = struct.unpack(">3f", read(game, cam + 0x4C, 12))
+    p = struct.unpack(">3f", read(game, PLAYER_POS, 12))
+
+    return sum((a - b) ** 2 for a, b in zip(c, p)) ** 0.5, p
+
+
+def camera_run(out, level, craft, cheats, at, rate, spec, speed):
+    """One launch of `craft` on `level` with the game logic at `rate` fps: from mission second `at`, each phase {name, buttons, seconds} holds its buttons
+    and samples the camera-to-craft distance ten times a game second; the samples of its last spec["settle"] seconds are kept. Results for each rate are merged
+    into camera_level<id>_craft<id>/camera.json, so the 30 and 240 fps runs can be compared."""
+
+    path = os.path.join(out, f"camera_level{level:02d}_craft{craft:02d}", "camera.json")
+
+    def body(game):
+
+        enter(game, os.path.dirname(path), rate == spec["rates"][0])
+        game.call("pause_at", {"clock": "mission", "frame": round(at * rate), "timeout_s": 240}, 255)
+        chunk = max(1, rate // 10)
+        result = {}
+
+        for phase in spec["phases"]:
+            name, buttons, seconds = phase["name"], phase["buttons"], phase["seconds"]
+
+            if buttons:
+                game.call("press", {"buttons": buttons, "frames": 0})
+
+            samples = []
+            craft = []
+            steps = round(seconds * rate / chunk)
+            keep = round(spec["settle"] * rate / chunk)
+
+            for i in range(steps):
+                game.call("step", {"frames": chunk, "clock": "mission", "timeout_s": 120}, 135)
+
+                if i >= steps - keep:
+                    distance, pos = camera_distance(game)
+
+                    if distance is not None:
+                        samples.append(distance)
+                        craft.append(pos)
+
+            if buttons:
+                game.call("release")
+
+            # A craft that stops moving has left flight (a level's end sequence frames it with its own camera), so the phase measures nothing.
+            if len(set(craft)) <= 1:
+                result[name] = None
+                continue
+
+            result[name] = {"mean": sum(samples) / len(samples), "min": min(samples), "max": max(samples)}
+
+        data = load_json(path) if os.path.exists(path) else {}
+        data[str(rate)] = result
+
+        with open(path, "w") as f:
+            json.dump(data, f, indent=1)
+
+    # The fresh pilot's hangar does not show every craft the level approves, so the boot takes the level's own craft and the mission flies the forced one.
+    env = {"ROGUESQ_BOOT_TARGET": f"level:{level}", "ROGUESQ_FORCE_CRAFT": str(craft)}
+
+    if cheats:
+        env["ROGUESQ_CHEATS"] = cheats
+
+    session(out, env, body, speed, settings={"targetFramerate": rate, "frameInterpolation": False})
+
+
+# image_diff results by file pair, reused while both files keep their times and sizes (smoke.py serve compares again on every page load).
+DIFF_CACHE = {}
+
+
 def image_diff(a, b, diff_path=None):
+
+    stamp = tuple((s.st_mtime_ns, s.st_size) for s in (os.stat(a), os.stat(b)))
+    hit = DIFF_CACHE.get((a, b))
+
+    if hit and hit[0] == stamp and (hit[1] == 0 or not diff_path or os.path.exists(diff_path)):
+        return hit[1]
+
+    pct = image_diff_uncached(a, b, diff_path)
+    DIFF_CACHE[(a, b)] = (stamp, pct)
+
+    return pct
+
+
+def image_diff_uncached(a, b, diff_path):
+
+    # Most pairs are byte-identical, which needs no decoding.
+    if os.path.getsize(a) == os.path.getsize(b):
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            if fa.read() == fb.read():
+                return 0.0
 
     ia = Image.open(a).convert("RGB")
     ib = Image.open(b).convert("RGB")
@@ -729,15 +1074,16 @@ def image_diff(a, b, diff_path=None):
 
     if diff_path and over:
         os.makedirs(os.path.dirname(diff_path), exist_ok=True)
-        Image.composite(Image.new("RGB", ia.size, (255, 0, 255)), ImageChops.multiply(ib, Image.new("RGB", ib.size, (90, 90, 90))), m).save(diff_path)
+        Image.composite(Image.new("RGB", ia.size, (255, 0, 255)), ImageChops.multiply(ib, Image.new("RGB", ib.size, (90, 90, 90))), m).save(diff_path, compress_level=1)
 
     return 100.0 * over / (ia.size[0] * ia.size[1])
 
 
 # Per target kind: the most pixels (percent) that may change by more than PIXEL_DELTA (None = not compared), and the sidecar fields that must match.
-# Missions and pause pages (fixed step, ls clock) and menus (ROGUESQ_MENU_FIXED, nav clock) match exactly. Cutscenes match except animated water and
+# Missions and pause pages (fixed step, ingame clock) and menus (ROGUESQ_MENU_FIXED, nav clock) match exactly. Cutscenes match except animated water and
 # ground textures and subtitles, which follow the voice stream (measured up to 15%), so their limit only catches a wrong camera, scene or model.
 RULES = {
+    "boot": (0.05, ["state"]),
     "level": (0.05, ["state", "player", "camera", "wingmen", "npcs"]),
     "changes": (0.05, ["state", "player", "camera", "wingmen", "npcs"]),
     "cutscene": (20, ["state"]),
@@ -749,6 +1095,13 @@ RULES = {
 STAT_FIELDS = ["player", "camera", "wingmen", "npcs"]
 # A preset whose average frame time grew by more than this fraction fails.
 PERF_SLOWER = 0.15
+
+# A shot in the run with none in the baseline: shown as new, not failed.
+NEW_SHOT = "new, not in the baseline"
+# A memory run whose private bytes grow by more than this per replay of its level (the median, memory_growth) fails.
+MEMORY_GROWTH_MB = 16
+# A craft's chase camera fails when its mean distance in a phase at any frame rate differs from the 30 fps run's by more than this fraction.
+CAMERA_SPREAD = 0.05
 
 
 def load_json(path):
@@ -785,15 +1138,30 @@ def visual_leaks(run_dir, visual):
     return problems
 
 
-def compare(args):
+def compare_rows(baseline, tag, platform):
+    """The comparison of one run against the baseline as (base folder, run folder, rows); each row is (path, pixels changed, failing problems, known problems)."""
 
     with open(os.path.join(HERE, "manifest.toml"), "rb") as f:
-        visual = tomllib.load(f)["changes"]["visual"]
+        manifest = tomllib.load(f)
 
-    base = os.path.join(OUT, args.baseline, args.platform)
-    cur = os.path.join(OUT, args.tag, args.platform)
+    visual = manifest["changes"]["visual"]
+    known = [k for k in manifest.get("known", []) if platform in ([k["platform"]] if isinstance(k["platform"], str) else k["platform"])]
+    base = os.path.join(OUT, baseline, platform)
+    cur = os.path.join(OUT, tag, platform)
     leaks = visual_leaks(cur, visual)
     rows = []
+
+    # The image pairs are diffed in parallel first, so the walk below reads them from the cache.
+    pairs = []
+
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if not d.startswith("_")]
+        pairs += [os.path.relpath(os.path.join(root, n), base) for n in files if n.endswith(".png")]
+
+    pairs = [rel for rel in pairs if os.path.exists(os.path.join(cur, rel))]
+
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda rel: image_diff(os.path.join(base, rel), os.path.join(cur, rel), os.path.join(cur, "_diff", rel)), pairs))
 
     for root, dirs, files in os.walk(base):
         dirs[:] = [d for d in dirs if not d.startswith("_")]
@@ -810,7 +1178,7 @@ def compare(args):
             pct = None
 
             if not os.path.exists(other):
-                problems.append("missing")
+                problems.append("not in this run, only in the baseline")
             else:
                 pct = image_diff(os.path.join(base, rel), other, os.path.join(cur, "_diff", rel))
 
@@ -825,6 +1193,15 @@ def compare(args):
                 problems.append(leaks[rel])
 
             rows.append((rel, pct, problems))
+
+    for root, dirs, files in os.walk(cur):
+        dirs[:] = [d for d in dirs if not d.startswith("_")]
+
+        for name in sorted(files):
+            rel = os.path.relpath(os.path.join(root, name), cur)
+
+            if name.endswith(".png") and not os.path.exists(os.path.join(base, rel)):
+                rows.append((rel, None, [NEW_SHOT]))
 
     for root, _, files in os.walk(cur):
         for name in ("error.txt", "faults.txt"):
@@ -846,49 +1223,272 @@ def compare(args):
         slower = after > before * (1 + PERF_SLOWER)
         rows.append((f"{rel} ({1000 / before:.0f} -> {1000 / after:.0f} fps)", None, [f"frame time +{after / before - 1:.0%}"] if slower else []))
 
-    failed = 0
+    # The baseline's growth is shown alongside.
+    for root, _, files in os.walk(cur):
+        if "memory.json" not in files:
+            continue
 
-    for rel, pct, problems in rows:
+        rel = os.path.relpath(os.path.join(root, "memory.json"), cur)
+
+        def growth(path):
+            return memory_growth(load_json(path)["private_bytes"]) if os.path.exists(path) else None
+
+        after = growth(os.path.join(cur, rel))
+        before = growth(os.path.join(base, rel))
+
+        if after is None:
+            rows.append((rel, None, ["too few loops"]))
+            continue
+
+        was = f"{before:+.1f} -> " if before is not None else ""
+        rows.append((f"{rel} ({was}{after:+.1f} MB/loop)", None, [f"grows {after:.1f} MB per loop"] if after > MEMORY_GROWTH_MB else []))
+
+    # The chase camera is judged within the current run: each frame rate against the 30 fps run of the same craft.
+    for root, _, files in os.walk(cur):
+        if "camera.json" not in files:
+            continue
+
+        rel = os.path.relpath(os.path.join(root, "camera.json"), cur)
+        data = load_json(os.path.join(cur, rel))
+        ref = data.get("30")
+        problems = []
+        cells = []
+
+        if not ref:
+            rows.append((rel, None, ["no 30 fps run"]))
+            continue
+
+        for rate, phases in sorted(data.items(), key=lambda kv: int(kv[0])):
+            for name, r in phases.items():
+                if r is None or ref.get(name) is None:
+                    problems.append(f"{rate} fps {name}: craft stopped, no flight to measure")
+                    continue
+
+                cells.append(f"{name}@{rate} {r['mean']:.2f}")
+
+                if abs(r["mean"] / ref[name]["mean"] - 1) > CAMERA_SPREAD:
+                    problems.append(f"{rate} fps {name} {r['mean']:.2f} vs {ref[name]['mean']:.2f} at 30")
+
+        rows.append((f"{rel} ({', '.join(cells)})", None, problems))
+
+    return base, cur, [(rel, pct, *split_known(rel, problems, known)) for rel, pct, problems in rows]
+
+
+def compare(args):
+
+    base, cur, rows = compare_rows(args.baseline, args.tag, args.platform)
+    failed = 0
+    explained = 0
+
+    for rel, pct, problems, excused in rows:
         failed += bool(problems)
-        print(f"{'FAIL' if problems else 'ok  '} {rel:60} {'; '.join(problems)}")
+        explained += bool(excused and not problems)
+        status = "FAIL" if problems else "new" if any(p == NEW_SHOT for p, _ in excused) else "known" if excused else "ok"
+        print(f"{status:5} {rel:60} {'; '.join(problems + [p for p, _ in excused])}")
 
     report(cur, base, rows)
-    print(f"{args.platform}: {failed} of {len(rows)} failed; report: {os.path.join(cur, 'report.html')}")
+    print(f"{args.platform}: {failed} of {len(rows)} failed, {explained} known; report: {os.path.join(HERE, 'report', 'report.html')}?run={args.tag}/{args.platform}")
 
     return failed
 
 
+def split_known(rel, problems, known):
+    """A row's problems as (still failing, [(problem, reason)] explained by a [[known]] entry of the manifest)."""
+
+    path = rel.split(" ")[0].replace("\\", "/")
+    failing = []
+    excused = []
+
+    for problem in problems:
+
+        # A shot the baseline lacks has nothing to fail against.
+        if problem == NEW_SHOT:
+            excused.append((problem, "Only in this run; the next baseline will include it"))
+            continue
+
+        entry = next((k for k in known
+                      if any(fnmatch.fnmatch(path, t) for t in k["targets"])
+                      and re.search(k["problem"], problem)
+                      and (not k.get("when") or any(re.search(k["when"], p) for p in problems))), None)
+
+        if entry:
+            excused.append((problem, entry["reason"]))
+        else:
+            failing.append(problem)
+
+    return failing, excused
+
+
 def report(cur, base, rows):
+    """Writes the rows to results.js in the run folder, which the report page (tools/debug/smoke/report) loads when opened from disk."""
 
-    def ft(path):
+    data = report_data(cur, base, rows, "", os.path.relpath(base, cur).replace("\\", "/") + "/")
 
-        if not os.path.exists(path):
-            return ""
+    with open(os.path.join(cur, "results.js"), "w", encoding="utf-8") as f:
+        f.write("window.SMOKE_RESULTS = " + json.dumps(data) + ";\n")
 
-        t = load_json(path).get("frame_times", {}).get("present")
 
-        return f"{1000.0 / t['avg']:.0f} fps (p99 {t['p99']:.1f} ms)" if t and t.get("avg") else ""
+def list_runs(with_results):
+    """Every run folder (tag, platform) in dumps/smoke, baselines left out; with_results keeps only the compared ones and those with a level performance table."""
 
-    rel_base = os.path.relpath(base, cur).replace("\\", "/")
-    lines = [
-        "<!doctype html><meta charset=utf-8><title>Smoke report</title>",
-        "<style>body{font:14px sans-serif;background:#111;color:#ddd}img{width:32%;margin:2px}.f{color:#f66}.o{color:#6c6}</style>",
-        f"<h1>Smoke report</h1><p>{sum(bool(r[2]) for r in rows)} of {len(rows)} failed. Baseline, current, changed pixels (magenta). FPS is meaningful only at --speed 1.</p>",
-    ]
+    runs = []
 
-    for rel, pct, problems in sorted(rows, key=lambda r: (not r[2], r[0])):
+    for tag in sorted(os.listdir(OUT)) if os.path.isdir(OUT) else []:
+        if tag.startswith("baseline") or not os.path.isdir(os.path.join(OUT, tag)):
+            continue
+
+        for platform in sorted(os.listdir(os.path.join(OUT, tag))):
+            folder = os.path.join(OUT, tag, platform)
+
+            if not os.path.isdir(folder):
+                continue
+
+            has = [n for n in ("results.js", "levelperf.js") if os.path.exists(os.path.join(folder, n))]
+
+            if has or not with_results:
+                runs.append({"tag": tag, "platform": platform})
+
+    return runs
+
+
+def write_index():
+    """dumps/smoke/index.js: the runs the report page lists when opened from disk, where it can't read folders itself."""
+
+    os.makedirs(OUT, exist_ok=True)
+
+    with open(os.path.join(OUT, "index.js"), "w", encoding="utf-8") as f:
+        f.write("window.SMOKE_RUNS = " + json.dumps(list_runs(True)) + ";\n")
+
+
+def serve(args):
+    """The report page, every run in dumps/smoke and each run compared against the baseline when the page asks (DIFF_CACHE keeps repeat loads quick)."""
+
+    import http.server
+    import urllib.parse
+
+    report_dir = os.path.join(HERE, "report")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+
+        def log_message(self, *a):
+
+            pass
+
+        def send_json(self, value):
+
+            body = json.dumps(value).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def translate_path(self, path):
+
+            path = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+
+            # /runs/... is dumps/smoke, anything else the report page's own folder.
+            root, rest = (OUT, path[len("/runs/"):]) if path.startswith("/runs/") else (report_dir, path.lstrip("/"))
+            full = os.path.normpath(os.path.join(root, rest))
+
+            return full if full.startswith(root) else report_dir
+
+        def do_GET(self):
+
+            parts = urllib.parse.urlsplit(self.path)
+            query = urllib.parse.parse_qs(parts.query)
+
+            if parts.path == "/":
+                self.send_response(302)
+                self.send_header("Location", "/report.html" + ("?" + parts.query if parts.query else ""))
+                self.end_headers()
+            elif parts.path == "/api/runs":
+                self.send_json(list_runs(False))
+            elif parts.path == "/api/run":
+                tag, platform = query["tag"][0], query["platform"][0]
+                base, cur, rows = compare_rows(args.baseline, tag, platform)
+                perf = os.path.join(cur, "levelperf.js")
+                level_perf = None
+
+                if os.path.exists(perf):
+                    with open(perf, encoding="utf-8") as f:
+                        level_perf = json.loads(f.read().split("=", 1)[1].strip().rstrip(";"))
+
+                self.send_json({"results": report_data(cur, base, rows, "", os.path.relpath(base, cur).replace("\\", "/") + "/"), "levelPerf": level_perf})
+            else:
+                super().do_GET()
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    print(f"smoke report at http://127.0.0.1:{args.port}/ (Ctrl+C stops it)", flush=True)
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def report_data(cur, base, rows, cur_url, base_url):
+    """The report page's data for the rows, with picture paths under cur_url (the run folder) and base_url (the baseline folder)."""
+
+    def frame_time(path):
+
+        t = load_json(path).get("frame_times", {}).get("present") if os.path.exists(path) else None
+
+        return t if t and t.get("avg") else None
+
+    results = []
+
+    for rel, pct, problems, excused in rows:
         url = rel.replace("\\", "/")
-        status = f"<span class=f>FAIL: {html.escape('; '.join(problems))}</span>" if problems else "<span class=o>ok</span>"
-        lines.append(f"<h3>{html.escape(url)} {status}</h3>")
+        row = {"name": url, "pct": pct, "problems": problems, "known": [{"problem": p, "reason": r} for p, r in excused]}
 
         if url.endswith(".png"):
-            fps = ft(os.path.join(cur, rel[:-4] + ".json"))
-            lines.append(f"<p>{f'{pct:.3f}% pixels changed' if pct is not None else ''} {fps}</p>")
-            diff = f"<img src='_diff/{url}'>" if os.path.exists(os.path.join(cur, "_diff", rel)) else ""
-            lines.append(f"<img src='{rel_base}/{url}'><img src='{url}'>{diff}")
+            t = frame_time(os.path.join(cur, rel[:-4] + ".json"))
+            row["baseline"] = f"{base_url}{url}" if os.path.exists(os.path.join(base, rel)) else None
+            row["current"] = f"{cur_url}{url}" if os.path.exists(os.path.join(cur, rel)) else None
+            row["diff"] = f"{cur_url}_diff/{url}" if os.path.exists(os.path.join(cur, "_diff", rel)) else None
+            row["frame_ms"] = t and {"avg": t["avg"], "p99": t["p99"]}
 
-    with open(os.path.join(cur, "report.html"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+        results.append(row)
+
+    return {"platform": os.path.basename(cur), "tag": os.path.basename(os.path.dirname(cur)), "made": time.strftime("%Y-%m-%d %H:%M"), "rows": results,
+            "speed": speed_tables(cur, base)}
+
+
+def speed_tables(cur, base):
+    """The perf and memory sections as table rows for the report: each preset's frame rate and each memory run's growth, baseline beside current."""
+
+    def present(folder, name):
+
+        path = os.path.join(folder, name, "perf.json")
+
+        return load_json(path).get("present") if os.path.exists(path) else None
+
+    def memory(folder, name):
+
+        path = os.path.join(folder, name, "memory.json")
+        samples = load_json(path).get("private_bytes") if os.path.exists(path) else None
+
+        return (memory_growth(samples), samples[-1] / 2**20) if samples else None
+
+    names = lambda prefix: sorted({n for f in (cur, base) if os.path.isdir(f) for n in os.listdir(f) if n.startswith(prefix)})
+    perf = []
+    mem = []
+
+    for name in names("perf_"):
+        a = present(base, name)
+        b = present(cur, name)
+        slower = bool(a and b and a.get("avg") and b.get("avg") and b["avg"] > a["avg"] * (1 + PERF_SLOWER))
+        fps = lambda t: round(1000 / t["avg"], 1) if t and t.get("avg") else None
+        perf.append({"name": name, "baseFps": fps(a), "fps": fps(b), "baseP99": a and a.get("p99"), "p99": b and b.get("p99"), "failed": slower or not b})
+
+    for name in names("memory_"):
+        a = memory(base, name)
+        b = memory(cur, name)
+        mem.append({"name": name, "baseGrowth": a and round(a[0], 1), "growth": b and round(b[0], 1), "endMB": b and round(b[1]),
+                    "failed": not b or b[0] > MEMORY_GROWTH_MB})
+
+    return {"perf": perf, "memory": mem, "slowerLimit": PERF_SLOWER, "growthLimit": MEMORY_GROWTH_MB}
 
 
 def main():
@@ -900,19 +1500,33 @@ def main():
     r.add_argument("--sections", default=",".join(SECTIONS), help="any of " + ",".join(SECTIONS))
     r.add_argument("--filter", default="", help="only targets whose folder name contains one of these (comma list), e.g. level00 or level16,level17")
     r.add_argument("--build", default="Release", help="build folder to stage the exe from (Debug gives symbolized fault stacks, ~10x slower)")
-    r.add_argument("--speed", type=int, default=16)
+    r.add_argument("--speed", type=int, help="game speed (default 16, 4 on android)")
     c = sub.add_parser("compare")
     c.add_argument("--baseline", default="baseline")
     c.add_argument("--tag", default="current")
 
     for p in (r, c):
-        p.add_argument("--platforms", default="windows", help="comma list of " + ",".join(PLATFORMS))
+        p.add_argument("--platforms", default="windows" if WINDOWS else "linux", help="comma list of " + ",".join(PLATFORMS))
 
+    s = sub.add_parser("serve", help="open the report with every run compared live against the baseline")
+    s.add_argument("--baseline", default="baseline")
+    s.add_argument("--port", type=int, default=8642)
+    sub.add_parser("index", help="list the compared runs for the report page opened from disk")
     sub.add_parser("clean", help="delete dumps/smoke")
     args = ap.parse_args()
 
     if args.cmd == "clean":
         shutil.rmtree(OUT, ignore_errors=True)
+
+        return
+
+    if args.cmd == "serve":
+        serve(args)
+
+        return
+
+    if args.cmd == "index":
+        write_index()
 
         return
 
@@ -934,6 +1548,9 @@ def main():
             run(args)
         else:
             failed += compare(args)
+
+    if args.cmd == "compare":
+        write_index()
 
     sys.exit(1 if failed else 0)
 
