@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 6cc7fd9..1a128d9 100644
+index dffa651..1a128d9 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -47,16 +47,29 @@ if(PLUME_D3D12_AGILITY_SDK_ENABLED)
@@ -37,13 +37,15 @@ index 6cc7fd9..1a128d9 100644
  
  # Platform-specific files
  if(APPLE)
-@@ -80,22 +93,15 @@ elseif(WIN32)
+@@ -80,24 +93,15 @@ elseif(WIN32)
      endif()
  endif()
  
 -if(EMSCRIPTEN)
 -    list(APPEND PLUME_SOURCES
 -        plume_webgpu.cpp
+-        plume_webgpu_as.cpp
+-        plume_webgpu_as.h
 -        plume_webgpu.h
 -    )
 -endif()
@@ -65,7 +67,7 @@ index 6cc7fd9..1a128d9 100644
  # Include directories
  target_include_directories(plume PUBLIC
      ${CMAKE_CURRENT_SOURCE_DIR}
-@@ -119,6 +125,11 @@ if(WIN32 AND TARGET spirv-cross-hlsl)
+@@ -121,6 +125,11 @@ if(WIN32 AND TARGET spirv-cross-hlsl)
      target_link_libraries(plume PRIVATE spirv-cross-hlsl spirv-cross-glsl spirv-cross-core d3d11 dxgi d3dcompiler dxguid)
  endif()
  
@@ -411,10 +413,10 @@ index 5a22e5b..e3ba0d0 100644
  
      struct RenderInterface {
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index 2c06fb3..c944eb4 100644
+index 13ef036..513700d 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
-@@ -918,6 +918,10 @@ namespace plume {
+@@ -924,6 +924,10 @@ namespace plume {
      }
  
      void *VulkanBuffer::map(uint32_t subresource, const RenderRange *readRange) {
@@ -425,7 +427,7 @@ index 2c06fb3..c944eb4 100644
          void *data = nullptr;
          VkResult res = vmaMapMemory(device->allocator, allocation, &data);
          if (res != VK_SUCCESS) {
-@@ -2390,7 +2394,8 @@ namespace plume {
+@@ -2416,7 +2420,8 @@ namespace plume {
  
          if (currentPresentId >= desc.maxFrameLatency) {
              constexpr uint64_t waitTimeout = 100000000;
@@ -435,10 +437,15 @@ index 2c06fb3..c944eb4 100644
          }
      }
  
-@@ -3220,13 +3225,26 @@ namespace plume {
+@@ -3262,20 +3267,26 @@ namespace plume {
          }
      }
  
+-    // Vulkan scissor offsets must not be negative (D3D12's may be), so the rect is cut at 0 and keeps its right and bottom edges.
+-    static VkRect2D toVkScissor(const RenderRect &r) {
+-        const int32_t left = std::max(r.left, 0);
+-        const int32_t top = std::max(r.top, 0);
+-        return VkRect2D{ VkOffset2D{ left, top }, VkExtent2D{ uint32_t(std::max(r.right - left, 0)), uint32_t(std::max(r.bottom - top, 0)) } };
 +    // A rect clamped to a target's size. Vulkan wants a scissor's offset at 0 or more and a clear's rect inside the render
 +    // area, and RT64 asks for both past a target's edges (an extended scissor in a wide window starts left of 0): a GPU
 +    // clips them, but Mesa's lavapipe draws into memory of its own and wrote past the image, into the heap.
@@ -448,8 +455,8 @@ index 2c06fb3..c944eb4 100644
 +        const int32_t right = std::min(rect.right, int32_t(width));
 +        const int32_t bottom = std::min(rect.bottom, int32_t(height));
 +        return VkRect2D{ VkOffset2D{ left, top }, VkExtent2D{ uint32_t(std::max(right - left, 0)), uint32_t(std::max(bottom - top, 0)) } };
-+    }
-+
+     }
+ 
      void VulkanCommandList::setScissors(const RenderRect *scissorRects, uint32_t count) {
 +        const uint32_t width = (targetFramebuffer != nullptr) ? targetFramebuffer->getWidth() : UINT32_MAX / 2;
 +        const uint32_t height = (targetFramebuffer != nullptr) ? targetFramebuffer->getHeight() : UINT32_MAX / 2;
@@ -458,21 +465,21 @@ index 2c06fb3..c944eb4 100644
              scissorVector.clear();
  
              for (uint32_t i = 0; i < count; i++) {
--                scissorVector.emplace_back(VkRect2D{ VkOffset2D{ scissorRects[i].left, scissorRects[i].top }, VkExtent2D{ uint32_t(scissorRects[i].right - scissorRects[i].left), uint32_t(scissorRects[i].bottom - scissorRects[i].top) } });
+-                scissorVector.emplace_back(toVkScissor(scissorRects[i]));
 +                scissorVector.emplace_back(clampedRect(scissorRects[i], width, height));
              }
  
              if (!scissorVector.empty()) {
-@@ -3235,7 +3253,7 @@ namespace plume {
+@@ -3284,7 +3295,7 @@ namespace plume {
          }
          else {
              // Single element fast path.
--            VkRect2D scissor = VkRect2D{ VkOffset2D{ scissorRects[0].left, scissorRects[0].top }, VkExtent2D{ uint32_t(scissorRects[0].right - scissorRects[0].left), uint32_t(scissorRects[0].bottom - scissorRects[0].top) } };
+-            VkRect2D scissor = toVkScissor(scissorRects[0]);
 +            VkRect2D scissor = clampedRect(scissorRects[0], width, height);
              vkCmdSetScissor(vk, 0, 1, &scissor);
          }
      }
-@@ -3262,10 +3280,10 @@ namespace plume {
+@@ -3311,10 +3322,10 @@ namespace plume {
          if (clearRectsCount > 0) {
              for (uint32_t i = 0; i < clearRectsCount; i++) {
                  VkClearRect clearRect;
@@ -487,7 +494,7 @@ index 2c06fb3..c944eb4 100644
                  clearRect.baseArrayLayer = 0;
                  clearRect.layerCount = 1;
                  rectVector.emplace_back(clearRect);
-@@ -3301,7 +3319,9 @@ namespace plume {
+@@ -3350,7 +3361,9 @@ namespace plume {
          rgba[3] = colorValue.a;
          attachment.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
          attachment.colorAttachment = attachmentIndex;
@@ -498,7 +505,7 @@ index 2c06fb3..c944eb4 100644
      }
  
      void VulkanCommandList::clearDepthStencil(bool clearDepth, bool clearStencil, float depthValue, uint32_t stencilValue, const RenderRect *clearRects, uint32_t clearRectsCount) {
-@@ -3324,7 +3344,9 @@ namespace plume {
+@@ -3373,7 +3386,9 @@ namespace plume {
              attachment.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
          }
  
@@ -509,7 +516,7 @@ index 2c06fb3..c944eb4 100644
      }
  
      void VulkanCommandList::copyBufferRegion(RenderBufferReference dstBuffer, RenderBufferReference srcBuffer, uint64_t size) {
-@@ -3352,6 +3374,31 @@ namespace plume {
+@@ -3401,6 +3416,31 @@ namespace plume {
          const VulkanTexture *srcTexture = static_cast<const VulkanTexture *>(srcLocation.texture);
          const VulkanBuffer *dstBuffer = static_cast<const VulkanBuffer *>(dstLocation.buffer);
          const VulkanBuffer *srcBuffer = static_cast<const VulkanBuffer *>(srcLocation.buffer);
@@ -541,7 +548,7 @@ index 2c06fb3..c944eb4 100644
          if ((dstLocation.type == RenderTextureCopyType::SUBRESOURCE) && (srcLocation.type == RenderTextureCopyType::PLACED_FOOTPRINT)) {
              assert(dstTexture != nullptr);
              assert(srcBuffer != nullptr);
-@@ -4400,7 +4447,11 @@ namespace plume {
+@@ -4468,7 +4508,11 @@ namespace plume {
          capabilities.sampleLocations = (sampleLocationProperties.sampleLocationSampleCounts != 0);
          capabilities.resolveRegion = true;
          capabilities.resolveModes = false;
@@ -555,7 +562,7 @@ index 2c06fb3..c944eb4 100644
          capabilities.bufferDeviceAddress = bufferDeviceAddressSupported;
          capabilities.samplerMirrorClampToEdge = supportedOptionalExtensions.find(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME) != supportedOptionalExtensions.end();
 diff --git a/plume_vulkan.h b/plume_vulkan.h
-index 018c9b6..2fc8a14 100644
+index ec683fd..d89c105 100644
 --- a/plume_vulkan.h
 +++ b/plume_vulkan.h
 @@ -8,6 +8,7 @@
@@ -566,8 +573,8 @@ index 018c9b6..2fc8a14 100644
  
  #include <atomic>
  #include <functional>
-@@ -425,6 +426,7 @@ namespace plume {
-         bool loadStoreOpNoneSupported = false;
+@@ -434,6 +435,7 @@ namespace plume {
+         bool deviceFaultSupported = false;
          bool nullDescriptorSupported = false;
          std::atomic<bool> lost{ false };
 +        LostDeviceTest lostTest;
@@ -575,16 +582,17 @@ index 018c9b6..2fc8a14 100644
          VulkanDevice(VulkanInterface *renderInterface, const std::string &preferredDeviceName);
          ~VulkanDevice() override;
 diff --git a/plume_webgpu.cpp b/plume_webgpu.cpp
-index 7d9119e..388236a 100644
+index d2d7c93..388236a 100644
 --- a/plume_webgpu.cpp
 +++ b/plume_webgpu.cpp
-@@ -5,892 +5,681 @@
+@@ -5,896 +5,681 @@
  // Licensed under the MIT license. See LICENSE file for details.
  //
  
 +// The WebGPU backend. plume_webgpu.h says what it does where core WebGPU has no equivalent.
 +
  #include "plume_webgpu.h"
+-#include "plume_webgpu_as.h"
  
  #include <algorithm>
 -#include <cassert>
@@ -1784,13 +1792,16 @@ index 7d9119e..388236a 100644
  
 -    // WebGPUBuffer
 -
--    WebGPUBuffer::WebGPUBuffer(WebGPUDevice *device, const RenderBufferDesc &desc) {
+-    WebGPUBuffer::WebGPUBuffer(WebGPUDevice *device, const RenderBufferDesc &desc, bool cpuShadow) {
 -        this->device = device;
 -        this->desc = desc;
 -        readback = (desc.heapType == RenderHeapType::READBACK);
+-        const bool placeholder = (desc.flags & RenderBufferFlag::ACCELERATION_STRUCTURE) != 0;
 -        // 16-byte multiples: WGSL pads uniform structs to 16, so a C++ struct bound whole can be smaller than the shader's.
--        allocatedSize = std::max<uint64_t>((desc.size + 15) & ~uint64_t(15), 16);
--        shadow.resize(allocatedSize);
+-        allocatedSize = placeholder ? 16 : std::max<uint64_t>((desc.size + 15) & ~uint64_t(15), 16);
+-        if (cpuShadow && !placeholder) {
+-            shadow.resize(allocatedSize);
+-        }
 +    // Called after a submission that copied into this buffer.
 +    //
 +    // After cancelReadback() unmapped a map in flight, the next map waits for a task of its own. emdawnwebgpu answers
@@ -1983,7 +1994,7 @@ index 7d9119e..388236a 100644
              textureDesc.usage |= WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
          }
  
-@@ -898,29 +687,69 @@ namespace plume {
+@@ -902,29 +687,69 @@ namespace plume {
              textureDesc.usage |= WGPUTextureUsage_RenderAttachment;
          }
  
@@ -2009,16 +2020,16 @@ index 7d9119e..388236a 100644
 +        if (storageView != nullptr) {
 +            wgpuTextureViewRelease(storageView);
 +            storageView = nullptr;
++        }
++
++        if (defaultView != nullptr) {
++            wgpuTextureViewRelease(defaultView);
++            defaultView = nullptr;
          }
  
 -        releaseLater([view = defaultView, texture = (owned ? texture : nullptr)]() {
 -            if (view != nullptr) {
 -                wgpuTextureViewRelease(view);
-+        if (defaultView != nullptr) {
-+            wgpuTextureViewRelease(defaultView);
-+            defaultView = nullptr;
-+        }
-+
 +        if (texture != nullptr) {
 +            if (ownsTexture) {
 +                wgpuTextureDestroy(texture);
@@ -2065,7 +2076,7 @@ index 7d9119e..388236a 100644
      }
  
      std::unique_ptr<RenderTextureView> WebGPUTexture::createTextureView(const RenderTextureViewDesc &desc) const {
-@@ -928,1132 +757,2394 @@ namespace plume {
+@@ -932,1157 +757,2394 @@ namespace plume {
      }
  
      void WebGPUTexture::setName(const std::string &name) {
@@ -2245,22 +2256,19 @@ index 7d9119e..388236a 100644
 +            for (size_t i = source.find(prefix); i != std::string::npos; i = source.find(prefix, i + prefixLength)) {
 +                callback(uint32_t(strtoul(source.c_str() + i + prefixLength, nullptr, 10)));
              }
-+        };
-+
-+        numbersAfter("@id(", [&](uint32_t id) { overrideIds.insert(id); });
-+
-+        WGPUShaderStage stage = WGPUShaderStage_None;
-+        if (source.find("@vertex") != std::string::npos) {
-+            stage |= WGPUShaderStage_Vertex;
-         }
+-        }
 -    }
++        };
  
 -    WebGPUDescriptorSet::~WebGPUDescriptorSet() {
 -        std::vector<WGPUBindGroup> released;
 -        for (auto &entry : groups) {
 -            released.push_back(entry.second.group);
-+        if (source.find("@fragment") != std::string::npos) {
-+            stage |= WGPUShaderStage_Fragment;
++        numbersAfter("@id(", [&](uint32_t id) { overrideIds.insert(id); });
++
++        WGPUShaderStage stage = WGPUShaderStage_None;
++        if (source.find("@vertex") != std::string::npos) {
++            stage |= WGPUShaderStage_Vertex;
          }
  
 -        if (!released.empty()) {
@@ -2269,8 +2277,8 @@ index 7d9119e..388236a 100644
 -                    wgpuBindGroupRelease(group);
 -                }
 -            });
-+        if (source.find("@compute") != std::string::npos) {
-+            stage |= WGPUShaderStage_Compute;
++        if (source.find("@fragment") != std::string::npos) {
++            stage |= WGPUShaderStage_Fragment;
          }
 -    }
  
@@ -2278,6 +2286,13 @@ index 7d9119e..388236a 100644
 -        for (const Range &range : ranges) {
 -            if ((descriptorIndex >= range.first) && (descriptorIndex < (range.first + range.count))) {
 -                return &range;
+-            }
++        if (source.find("@compute") != std::string::npos) {
++            stage |= WGPUShaderStage_Compute;
+         }
+ 
+-        return nullptr;
+-    }
 +        const uint64_t stagesRevision = device->bindingStagesRevision;
 +        numbersAfter("@binding(", [&](uint32_t binding) {
 +            WGPUShaderStage &stages = device->bindingStages[binding];
@@ -2286,7 +2301,11 @@ index 7d9119e..388236a 100644
 +                device->bindingStagesRevision++;
 +            }
 +        });
-+
+ 
+-    const WebGPUDescriptor *WebGPUDescriptorSet::find(uint32_t binding) const {
+-        for (const Range &range : ranges) {
+-            if ((binding >= range.binding) && (binding < (range.binding + range.count))) {
+-                return &descriptors[range.first + (binding - range.binding)];
 +        // A new binding stage changes the layouts the compute pipelines built in the background will be dispatched with.
 +        if (device->bindingStagesRevision != stagesRevision) {
 +            for (WebGPUComputePipeline *pipeline : device->computePipelines) {
@@ -2296,6 +2315,9 @@ index 7d9119e..388236a 100644
  
 -        return nullptr;
 -    }
+-
+-    void WebGPUDescriptorSet::setBuffer(uint32_t descriptorIndex, const RenderBuffer *buffer, uint64_t bufferSize, const RenderBufferStructuredView *bufferStructuredView, const RenderBufferFormattedView *bufferFormattedView) {
+-        assert(descriptorIndex < descriptors.size());
 +        // A compute shader's binding types, which its pipeline predicts its layout from (WebGPUComputePipeline):
 +        // `@group(g) @binding(b) var<...> name: type;` gives (g, b) its type, without spaces.
 +        if (stage == WGPUShaderStage_Compute) {
@@ -2306,50 +2328,79 @@ index 7d9119e..388236a 100644
 +                if ((end == std::string::npos) || (bindingAt > end) || (varAt > end)) {
 +                    continue;
 +                }
-+
-+                const size_t colon = source.find(':', varAt);
-+                if (colon > end) {
-+                    continue;
-+                }
- 
--    const WebGPUDescriptor *WebGPUDescriptorSet::find(uint32_t binding) const {
--        for (const Range &range : ranges) {
--            if ((binding >= range.binding) && (binding < (range.binding + range.count))) {
--                return &descriptors[range.first + (binding - range.binding)];
-+                std::string type;
-+                for (size_t j = colon + 1; j < end; j++) {
-+                    if (!isspace((unsigned char)(source[j]))) {
-+                        type += source[j];
-+                    }
-+                }
-+
-+                const uint32_t group = uint32_t(strtoul(source.c_str() + i + strlen("@group("), nullptr, 10));
-+                const uint32_t binding = uint32_t(strtoul(source.c_str() + bindingAt + strlen("@binding("), nullptr, 10));
-+                bindingTypes[{ group, binding }] = type;
-             }
-         }
-+    }
-+
-+    WebGPUShader::~WebGPUShader() {
-+        if (module != nullptr) {
-+            wgpuShaderModuleRelease(module);
-+        }
-+    }
- 
--        return nullptr;
-+    void WebGPUShader::setName(const std::string &name) {
-+        wgpuShaderModuleSetLabel(module, toStringView(name));
-     }
- 
--    void WebGPUDescriptorSet::setBuffer(uint32_t descriptorIndex, const RenderBuffer *buffer, uint64_t bufferSize, const RenderBufferStructuredView *bufferStructuredView, const RenderBufferFormattedView *bufferFormattedView) {
--        assert(descriptorIndex < descriptors.size());
-+    // WebGPUShaderStage
  
 -        WebGPUDescriptor &descriptor = descriptors[descriptorIndex];
 -        descriptor.buffer = static_cast<const WebGPUBuffer *>(buffer);
 -        descriptor.offset = (bufferStructuredView != nullptr) ? uint64_t(bufferStructuredView->firstElement) * bufferStructuredView->structureByteStride : 0;
 -        descriptor.size = bufferSize;
 -        generation++;
+-    }
++                const size_t colon = source.find(':', varAt);
++                if (colon > end) {
++                    continue;
++                }
+ 
+-    void WebGPUDescriptorSet::setTexture(uint32_t descriptorIndex, const RenderTexture *texture, RenderTextureLayout textureLayout, const RenderTextureView *textureView) {
+-        assert(descriptorIndex < descriptors.size());
++                std::string type;
++                for (size_t j = colon + 1; j < end; j++) {
++                    if (!isspace((unsigned char)(source[j]))) {
++                        type += source[j];
++                    }
++                }
+ 
+-        WebGPUDescriptor &descriptor = descriptors[descriptorIndex];
+-        if (textureView != nullptr) {
+-            descriptor.view = static_cast<const WebGPUTextureView *>(textureView)->view;
+-        }
+-        else if (texture != nullptr) {
+-            descriptor.view = static_cast<const WebGPUTexture *>(texture)->getDefaultView();
+-        }
+-        else {
+-            descriptor.view = nullptr;
++                const uint32_t group = uint32_t(strtoul(source.c_str() + i + strlen("@group("), nullptr, 10));
++                const uint32_t binding = uint32_t(strtoul(source.c_str() + bindingAt + strlen("@binding("), nullptr, 10));
++                bindingTypes[{ group, binding }] = type;
++            }
+         }
+-
+-        generation++;
+     }
+ 
+-    void WebGPUDescriptorSet::setSampler(uint32_t descriptorIndex, const RenderSampler *sampler) {
+-        assert(descriptorIndex < descriptors.size());
+-
+-        descriptors[descriptorIndex].sampler = (sampler != nullptr) ? static_cast<const WebGPUSampler *>(sampler)->sampler : nullptr;
+-        generation++;
++    WebGPUShader::~WebGPUShader() {
++        if (module != nullptr) {
++            wgpuShaderModuleRelease(module);
++        }
+     }
+ 
+-    // The bound range starts at the TLAS and runs to the end of the AS heap: its BLASes sit past it (WebGPUDevice::asTlasRegion).
+-    void WebGPUDescriptorSet::setAccelerationStructure(uint32_t descriptorIndex, const RenderAccelerationStructure *accelerationStructure) {
+-        assert(descriptorIndex < descriptors.size());
+-
+-        WebGPUDescriptor &descriptor = descriptors[descriptorIndex];
+-        const auto *as = static_cast<const WebGPUAccelerationStructure *>(accelerationStructure);
+-        descriptor.buffer = (as != nullptr) ? device->asHeap.get() : nullptr;
+-        descriptor.offset = (as != nullptr) ? as->offset : 0;
+-        descriptor.size = (as != nullptr) ? (device->asHeapSize - as->offset) : 0;
+-        generation++;
++    void WebGPUShader::setName(const std::string &name) {
++        wgpuShaderModuleSetLabel(module, toStringView(name));
+     }
+ 
+-    // WebGPUAccelerationStructure
++    // WebGPUShaderStage
+ 
+-    WebGPUAccelerationStructure::WebGPUAccelerationStructure(WebGPUDevice *device, const RenderAccelerationStructureDesc &desc, uint64_t offset) {
+-        this->device = device;
+-        type = desc.type;
+-        key = desc.buffer.ref;
+-        this->offset = offset;
+-        size = desc.size;
 +    WebGPUShaderStage::WebGPUShaderStage(const RenderShader *shader) {
 +        const WebGPUShader *webgpuShader = static_cast<const WebGPUShader *>(shader);
 +        if (webgpuShader != nullptr) {
@@ -2360,21 +2411,40 @@ index 7d9119e..388236a 100644
 +        }
      }
  
--    void WebGPUDescriptorSet::setTexture(uint32_t descriptorIndex, const RenderTexture *texture, RenderTextureLayout textureLayout, const RenderTextureView *textureView) {
--        assert(descriptorIndex < descriptors.size());
+-    WebGPUAccelerationStructure::~WebGPUAccelerationStructure() {
+-        device->asRelease(this);
 +    WebGPUShaderStage::~WebGPUShaderStage() {
 +        if (module != nullptr) {
 +            wgpuShaderModuleRelease(module);
 +        }
-+    }
-+
+     }
+ 
+-    // WebGPUPipelineLayout
 +    // WebGPUDescriptorSet
-+
+ 
+-    WebGPUPipelineLayout::WebGPUPipelineLayout(WebGPUDevice *device, const RenderPipelineLayoutDesc &desc) {
+-        for (uint32_t i = 0; i < desc.pushConstantRangesCount; i++) {
+-            const RenderPushConstantRange &range = desc.pushConstantRanges[i];
+-            pushConstantRanges.push_back(range);
+-            pushConstantSize = std::max(pushConstantSize, range.offset + range.size);
+-        }
 +    WebGPUDescriptorSet::WebGPUDescriptorSet(WebGPUDevice *device, const RenderDescriptorSetDesc &desc) {
 +        assert(device != nullptr);
-+
+ 
+-        for (uint32_t i = 0; i < desc.descriptorSetDescsCount; i++) {
+-            const RenderDescriptorSetDesc &setDesc = desc.descriptorSetDescs[i];
+-            for (uint32_t j = 0; j < setDesc.descriptorRangesCount; j++) {
+-                const RenderDescriptorRange &range = setDesc.descriptorRanges[j];
+-                if (range.immutableSampler == nullptr) {
+-                    continue;
+-                }
 +        this->device = device;
-+
+ 
+-                for (uint32_t k = 0; k < range.count; k++) {
+-                    const WebGPUSampler *sampler = static_cast<const WebGPUSampler *>(range.immutableSampler[k]);
+-                    if (sampler != nullptr) {
+-                        immutableSamplers[(uint64_t(i) << 32) | (range.binding + k)] = sampler->sampler;
+-                    }
 +        // Descriptors are numbered across the ranges in order. Element i of a range with more than one descriptor is
 +        // bound at the range's binding + i, since core WebGPU has no binding arrays.
 +        for (uint32_t i = 0; i < desc.descriptorRangesCount; i++) {
@@ -2391,43 +2461,56 @@ index 7d9119e..388236a 100644
 +                binding.binding = range.binding + j;
 +                if (range.immutableSampler != nullptr) {
 +                    binding.sampler = static_cast<const WebGPUSampler *>(range.immutableSampler[j]);
-+                }
- 
--        WebGPUDescriptor &descriptor = descriptors[descriptorIndex];
--        if (textureView != nullptr) {
--            descriptor.view = static_cast<const WebGPUTextureView *>(textureView)->view;
-+                bindings.emplace_back(binding);
-+            }
-         }
--        else if (texture != nullptr) {
--            descriptor.view = static_cast<const WebGPUTexture *>(texture)->getDefaultView();
-+    }
+                 }
 +
++                bindings.emplace_back(binding);
+             }
+         }
+     }
+ 
+-    // WebGPUPipeline
+-
+-    WebGPUPipeline::WebGPUPipeline(Type type) {
+-        this->type = type;
 +    WebGPUDescriptorSet::~WebGPUDescriptorSet() {
 +        releaseGroupsWithPushConstants();
 +        if (bindGroup != nullptr) {
 +            wgpuBindGroupRelease(bindGroup);
-         }
--        else {
--            descriptor.view = nullptr;
-+    }
-+
++        }
+     }
+ 
+-    WebGPUPipeline::~WebGPUPipeline() {
+-        releaseLater([compute = compute, render = render, layout = layout, groupLayouts = groupLayouts]() {
+-            if (compute != nullptr) {
+-                wgpuComputePipelineRelease(compute);
+-            }
+-
+-            if (render != nullptr) {
+-                wgpuRenderPipelineRelease(render);
+-            }
 +    void WebGPUDescriptorSet::setBuffer(uint32_t descriptorIndex, const RenderBuffer *buffer, uint64_t bufferSize, const RenderBufferStructuredView *bufferStructuredView, const RenderBufferFormattedView *bufferFormattedView) {
 +        assert(descriptorIndex < bindings.size());
-+
+ 
+-            if (layout != nullptr) {
+-                wgpuPipelineLayoutRelease(layout);
+-            }
 +        Binding &binding = bindings[descriptorIndex];
 +        binding.buffer = static_cast<const WebGPUBuffer *>(buffer);
 +        binding.bufferSerial = (buffer != nullptr) ? binding.buffer->handleSerial : 0;
 +        binding.bufferOffset = 0;
 +        if (bufferStructuredView != nullptr) {
 +            binding.bufferOffset = uint64_t(bufferStructuredView->firstElement) * bufferStructuredView->structureByteStride;
-         }
++        }
  
--        generation++;
+-            for (WGPUBindGroupLayout groupLayout : groupLayouts) {
+-                wgpuBindGroupLayoutRelease(groupLayout);
+-            }
+-        });
 +        binding.bufferSize = (bufferSize > 0) ? bufferSize : WGPU_WHOLE_SIZE;
 +        dirty = true;
-+    }
-+
+     }
+ 
+-    void WebGPUPipeline::setName(const std::string &name) {
 +    void WebGPUDescriptorSet::setTexture(uint32_t descriptorIndex, const RenderTexture *texture, RenderTextureLayout textureLayout, const RenderTextureView *textureView) {
 +        assert(descriptorIndex < bindings.size());
 +
@@ -2437,18 +2520,29 @@ index 7d9119e..388236a 100644
 +        dirty = true;
      }
  
-     void WebGPUDescriptorSet::setSampler(uint32_t descriptorIndex, const RenderSampler *sampler) {
--        assert(descriptorIndex < descriptors.size());
+-    RenderPipelineProgram WebGPUPipeline::getProgram(const std::string &name) const {
+-        return RenderPipelineProgram();
++    void WebGPUDescriptorSet::setSampler(uint32_t descriptorIndex, const RenderSampler *sampler) {
 +        assert(descriptorIndex < bindings.size());
- 
--        descriptors[descriptorIndex].sampler = (sampler != nullptr) ? static_cast<const WebGPUSampler *>(sampler)->sampler : nullptr;
--        generation++;
++
 +        bindings[descriptorIndex].sampler = static_cast<const WebGPUSampler *>(sampler);
 +        dirty = true;
      }
  
-     void WebGPUDescriptorSet::setAccelerationStructure(uint32_t descriptorIndex, const RenderAccelerationStructure *accelerationStructure) {
--    }
+-    // Builds the bind group layouts and the pipeline layout from the stages' reflected bindings. Main thread.
+-    static void buildLayouts(WebGPUDevice *device, WebGPUPipeline *pipeline, const std::vector<const WebGPUModule *> &modules) {
+-        std::map<uint32_t, std::map<uint32_t, WGPUBindGroupLayoutEntry>> groups;
+-        for (const WebGPUModule *module : modules) {
+-            for (const WebGPUBinding &binding : module->bindings) {
+-                auto &entries = groups[binding.group];
+-                auto it = entries.find(binding.entry.binding);
+-                if (it == entries.end()) {
+-                    entries[binding.entry.binding] = binding.entry;
+-                }
+-                else {
+-                    it->second.visibility |= binding.entry.visibility;
+-                }
++    void WebGPUDescriptorSet::setAccelerationStructure(uint32_t descriptorIndex, const RenderAccelerationStructure *accelerationStructure) {
 +        assert(false && "WebGPU has no acceleration structures.");
 +    }
 +
@@ -2486,9 +2580,8 @@ index 7d9119e..388236a 100644
 +                // Writable storage isn't allowed in vertex shaders.
 +                layoutEntry.buffer.type = WGPUBufferBindingType_Storage;
 +                layoutEntry.visibility &= ~WGPUShaderStage_Vertex;
-+            }
- 
--    // WebGPUPipelineLayout
+             }
++
 +            appendKey(key, 'b', uint32_t(binding), int32_t(layoutEntry.buffer.type), int32_t(0), int32_t(0));
 +            break;
 +        case RenderDescriptorRangeType::READ_WRITE_TEXTURE: {
@@ -2501,7 +2594,7 @@ index 7d9119e..388236a 100644
 +            layoutEntry.visibility &= ~WGPUShaderStage_Vertex;
 +            appendKey(key, 's', uint32_t(binding), int32_t(layoutEntry.storageTexture.format), int32_t(dimension), int32_t(0));
 +            break;
-+        }
+         }
 +        case RenderDescriptorRangeType::TEXTURE: {
 +            bool isSigned = false;
 +            if (RenderFormatIsDepth(format)) {
@@ -2517,11 +2610,11 @@ index 7d9119e..388236a 100644
 +                layoutEntry.texture.sampleType = WGPUTextureSampleType_Float;
 +            }
  
--    WebGPUPipelineLayout::WebGPUPipelineLayout(WebGPUDevice *device, const RenderPipelineLayoutDesc &desc) {
--        for (uint32_t i = 0; i < desc.pushConstantRangesCount; i++) {
--            const RenderPushConstantRange &range = desc.pushConstantRanges[i];
--            pushConstantRanges.push_back(range);
--            pushConstantSize = std::max(pushConstantSize, range.offset + range.size);
+-        const uint32_t groupCount = groups.empty() ? 0 : (groups.rbegin()->first + 1);
+-        pipeline->groupEntries.resize(groupCount);
+-        for (uint32_t g = 0; g < groupCount; g++) {
+-            for (const auto &entry : groups[g]) {
+-                pipeline->groupEntries[g].push_back(entry.second);
 +            layoutEntry.texture.viewDimension = dimension;
 +            layoutEntry.texture.multisampled = multisampled;
 +            appendKey(key, 't', uint32_t(binding), int32_t(layoutEntry.texture.sampleType), int32_t(dimension), int32_t(multisampled));
@@ -2536,8 +2629,12 @@ index 7d9119e..388236a 100644
 +            }
 +            else {
 +                layoutEntry.sampler.type = WGPUSamplerBindingType_NonFiltering;
-+            }
-+
+             }
+ 
+-            WGPUBindGroupLayoutDescriptor groupDesc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+-            groupDesc.entryCount = pipeline->groupEntries[g].size();
+-            groupDesc.entries = pipeline->groupEntries[g].data();
+-            pipeline->groupLayouts.push_back(wgpuDeviceCreateBindGroupLayout(device->device, &groupDesc));
 +            appendKey(key, 'p', uint32_t(binding), int32_t(layoutEntry.sampler.type), int32_t(0), int32_t(0));
 +            break;
 +        default:
@@ -2545,22 +2642,41 @@ index 7d9119e..388236a 100644
 +            break;
          }
  
--        for (uint32_t i = 0; i < desc.descriptorSetDescsCount; i++) {
--            const RenderDescriptorSetDesc &setDesc = desc.descriptorSetDescs[i];
--            for (uint32_t j = 0; j < setDesc.descriptorRangesCount; j++) {
--                const RenderDescriptorRange &range = setDesc.descriptorRanges[j];
--                if (range.immutableSampler == nullptr) {
+-        WGPUPipelineLayoutDescriptor layoutDesc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+-        layoutDesc.bindGroupLayoutCount = pipeline->groupLayouts.size();
+-        layoutDesc.bindGroupLayouts = pipeline->groupLayouts.data();
+-        pipeline->layout = wgpuDeviceCreatePipelineLayout(device->device, &layoutDesc);
 +        appendKey(key, 'v', uint64_t(layoutEntry.visibility));
 +        return layoutEntry;
-+    }
-+
+     }
+ 
+-    // Runs create inside a validation error scope on the main thread and records any error on the pipeline.
+-    static void createWithErrorScope(WebGPUDevice *device, WebGPUPipeline *pipeline, const std::function<void()> &create) {
+-        webgpuRunOnMainAsync([&](std::function<void()> done) {
+-            wgpuDevicePushErrorScope(device->device, WGPUErrorFilter_Validation);
+-            create();
+-
+-            struct State {
+-                WebGPUPipeline *pipeline;
+-                std::function<void()> done;
+-            };
 +    // Builds the bind group layout from what is bound, and the bind group for it. Unset descriptors are left out of
 +    // both, so a shader that reads one fails pipeline validation instead of reading garbage.
 +    void WebGPUDescriptorSet::update() {
 +        if (!dirty && (bindingStagesRevision == device->bindingStagesRevision)) {
 +            return;
 +        }
-+
+ 
+-            WGPUPopErrorScopeCallbackInfo callbackInfo = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+-            callbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
+-            callbackInfo.userdata1 = new State{ pipeline, done };
+-            callbackInfo.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *userdata1, void *) {
+-                State *state = static_cast<State *>(userdata1);
+-                if ((status == WGPUPopErrorScopeStatus_Success) && (type != WGPUErrorType_NoError)) {
+-                    state->pipeline->valid = false;
+-                    if (state->pipeline->error.empty()) {
+-                        state->pipeline->error = toString(message);
+-                    }
 +        bindingStagesRevision = device->bindingStagesRevision;
 +
 +        layoutEntries.clear();
@@ -2586,13 +2702,15 @@ index 7d9119e..388236a 100644
 +            case RenderDescriptorRangeType::READ_WRITE_STRUCTURED_BUFFER:
 +            case RenderDescriptorRangeType::READ_WRITE_BYTE_ADDRESS_BUFFER: {
 +                if (binding.buffer == nullptr) {
-                     continue;
++                    continue;
                  }
  
--                for (uint32_t k = 0; k < range.count; k++) {
--                    const WebGPUSampler *sampler = static_cast<const WebGPUSampler *>(range.immutableSampler[k]);
--                    if (sampler != nullptr) {
--                        immutableSamplers[(uint64_t(i) << 32) | (range.binding + k)] = sampler->sampler;
+-                state->done();
+-                delete state;
+-            };
+-
+-            wgpuDevicePopErrorScope(device->device, callbackInfo);
+-        });
 +                // A set keeps pointing at a buffer the caller destroyed until it binds another there, and reading the
 +                // destroyed one's handle would throw on the device thread and stop it for good. So the binding is left
 +                // out, as an unset one is (a shader that reads it fails validation), and said, the first few times.
@@ -2603,11 +2721,16 @@ index 7d9119e..388236a 100644
 +                            setBindings += " " + std::to_string(other.binding);
 +                        }
 +                        fprintf(stderr, "plume WebGPU: a descriptor set binds a destroyed buffer at binding %u (its bindings:%s), left out\n", binding.binding, setBindings.c_str());
-                     }
-+
++                    }
+ 
+-        if (!pipeline->valid) {
+-            fprintf(stderr, "[webgpu] pipeline creation failed: %s\n", pipeline->error.c_str());
+-        }
+-    }
 +                    continue;
 +                }
-+
+ 
+-    // WebGPUFramebuffer
 +                layoutEntry = layoutEntryFor(device, binding.type, binding.binding, RenderFormat::UNKNOWN, WGPUTextureViewDimension_Undefined, false, nullptr, key);
 +                groupEntry.buffer = binding.buffer->buffer;
 +                groupEntry.offset = binding.bufferOffset;
@@ -2618,284 +2741,6 @@ index 7d9119e..388236a 100644
 +                    const uint64_t sizeAlignment = (layoutEntry.buffer.type == WGPUBufferBindingType_Uniform) ? 16 : 4;
 +                    groupEntry.size = std::min<uint64_t>(alignUp(groupEntry.size, sizeAlignment), binding.buffer->size - groupEntry.offset);
 +                }
-+
-+                break;
-+            }
-+            case RenderDescriptorRangeType::TEXTURE:
-+            case RenderDescriptorRangeType::READ_WRITE_TEXTURE: {
-+                if (binding.texture == nullptr) {
-+                    continue;
-+                }
-+
-+                const RenderTextureDesc &textureDesc = binding.texture->desc;
-+                const RenderTextureViewDesc *viewDesc = (binding.textureView != nullptr) ? &binding.textureView->desc : nullptr;
-+                const RenderFormat format = ((viewDesc != nullptr) && (viewDesc->format != RenderFormat::UNKNOWN)) ? viewDesc->format : textureDesc.format;
-+                layoutEntry = layoutEntryFor(device, binding.type, binding.binding, format, viewDimension(textureDesc, viewDesc), textureDesc.multisampling.sampleCount > 1, nullptr, key);
-+                WebGPUTexture *texture = const_cast<WebGPUTexture *>(binding.texture);
-+                if (binding.textureView != nullptr) {
-+                    groupEntry.textureView = binding.textureView->view;
-+                }
-+                else {
-+                    groupEntry.textureView = (binding.type == RenderDescriptorRangeType::READ_WRITE_TEXTURE) ? texture->getStorageView() : texture->getDefaultView();
-+                }
-+                break;
-+            }
-+            case RenderDescriptorRangeType::SAMPLER: {
-+                if (binding.sampler == nullptr) {
-+                    continue;
-                 }
-+
-+                layoutEntry = layoutEntryFor(device, binding.type, binding.binding, RenderFormat::UNKNOWN, WGPUTextureViewDimension_Undefined, false, &binding.sampler->desc, key);
-+                groupEntry.sampler = binding.sampler->sampler;
-+                break;
-+            }
-+            default:
-+                assert(false && "Unsupported descriptor type.");
-+                continue;
-             }
-+
-+            // What the entry binds, for the device's bind group cache: a texture without a view binds its default one, or
-+            // on a storage slot its storage view (the layout's key tells the two apart).
-+            uint64_t serial = 0;
-+            if (groupEntry.buffer != nullptr) serial = binding.buffer->handleSerial;
-+            else if (groupEntry.sampler != nullptr) serial = binding.sampler->handleSerial;
-+            else if (binding.textureView != nullptr) serial = binding.textureView->handleSerial;
-+            else serial = binding.texture->handleSerial;
-+            appendKey(entriesKey, 'e', uint32_t(binding.binding), uint64_t(serial), uint64_t(groupEntry.offset), uint64_t(groupEntry.size));
-+            layoutEntries.emplace_back(layoutEntry);
-+            groupEntries.emplace_back(groupEntry);
-+        }
-+
-+        layout = device->getBindGroupLayout(key, layoutEntries);
-+        layoutKey = key;
-+        layoutWithPushConstants = nullptr;
-+        releaseGroupsWithPushConstants();
-+
-+        if (bindGroup != nullptr) {
-+            wgpuBindGroupRelease(bindGroup);
-         }
-+
-+        // A layout lives as long as the device, so its address names it.
-+        groupKey.clear();
-+        appendKey(groupKey, 'l', reinterpret_cast<uintptr_t>(layout));
-+        groupKey += entriesKey;
-+        bindGroup = device->getBindGroup(groupKey, layout, groupEntries);
-+        dirty = false;
-     }
- 
--    // WebGPUPipeline
-+    // A set in group 3 of a layout with push constants shares the group with them: its layout and bind groups get the
-+    // push constant block's binding too, a bind group for each ring chunk and block size it is drawn with.
-+    WGPUBindGroupLayout WebGPUDescriptorSet::getLayoutWithPushConstants() {
-+        if (layoutWithPushConstants == nullptr) {
-+            std::vector<WGPUBindGroupLayoutEntry> entries = layoutEntries;
-+            entries.emplace_back(device->pushConstantsEntry);
-+            layoutWithPushConstants = device->getBindGroupLayout(layoutKey + "pushConstants;", entries);
-+        }
- 
--    WebGPUPipeline::WebGPUPipeline(Type type) {
--        this->type = type;
-+        return layoutWithPushConstants;
-     }
- 
--    WebGPUPipeline::~WebGPUPipeline() {
--        releaseLater([compute = compute, render = render, layout = layout, groupLayouts = groupLayouts]() {
--            if (compute != nullptr) {
--                wgpuComputePipelineRelease(compute);
--            }
-+    // Keyed by the chunk's id and not its buffer: a command list's chunks die with it, and a later buffer at the same
-+    // address must not find a group of the destroyed one.
-+    WGPUBindGroup WebGPUDescriptorSet::getBindGroupWithPushConstants(WGPUBuffer buffer, uint64_t chunkId, uint32_t bindingSize) {
-+        WGPUBindGroup &group = groupsWithPushConstants[{ chunkId, bindingSize }];
-+        if (group == nullptr) {
-+            std::vector<WGPUBindGroupEntry> entries = groupEntries;
-+            WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
-+            entry.binding = PushConstantsBinding;
-+            entry.buffer = buffer;
-+            entry.size = bindingSize;
-+            entries.emplace_back(entry);
-+            static thread_local std::string key;
-+            key.assign(groupKey);
-+            appendKey(key, 'c', uint64_t(chunkId), uint32_t(bindingSize));
-+            group = device->getBindGroup(key, getLayoutWithPushConstants(), entries);
-+        }
- 
--            if (render != nullptr) {
--                wgpuRenderPipelineRelease(render);
--            }
-+        return group;
-+    }
- 
--            if (layout != nullptr) {
--                wgpuPipelineLayoutRelease(layout);
--            }
-+    void WebGPUDescriptorSet::releaseGroupsWithPushConstants() {
-+        for (auto &it : groupsWithPushConstants) {
-+            wgpuBindGroupRelease(it.second);
-+        }
- 
--            for (WGPUBindGroupLayout groupLayout : groupLayouts) {
--                wgpuBindGroupLayoutRelease(groupLayout);
--            }
--        });
-+        groupsWithPushConstants.clear();
-     }
- 
--    void WebGPUPipeline::setName(const std::string &name) {
-+    // WebGPUPipeline
-+
-+    WebGPUPipeline::WebGPUPipeline(WebGPUDevice *device, Type type) {
-+        assert(device != nullptr);
-+        assert(type != Type::Unknown);
-+
-+        this->device = device;
-+        this->type = type;
-     }
- 
-+    WebGPUPipeline::~WebGPUPipeline() { }
-+
-+    void WebGPUPipeline::setName(const std::string &name) { }
-+
-     RenderPipelineProgram WebGPUPipeline::getProgram(const std::string &name) const {
-+        assert(false && "Pipeline programs are only for raytracing.");
-         return RenderPipelineProgram();
-     }
- 
--    // Builds the bind group layouts and the pipeline layout from the stages' reflected bindings. Main thread.
--    static void buildLayouts(WebGPUDevice *device, WebGPUPipeline *pipeline, const std::vector<const WebGPUModule *> &modules) {
--        std::map<uint32_t, std::map<uint32_t, WGPUBindGroupLayoutEntry>> groups;
--        for (const WebGPUModule *module : modules) {
--            for (const WebGPUBinding &binding : module->bindings) {
--                auto &entries = groups[binding.group];
--                auto it = entries.find(binding.entry.binding);
--                if (it == entries.end()) {
--                    entries[binding.entry.binding] = binding.entry;
--                }
--                else {
--                    it->second.visibility |= binding.entry.visibility;
--                }
-+    static std::vector<WGPUConstantEntry> toConstantEntries(const std::vector<RenderSpecConstant> &specConstants, const WebGPUShaderStage &stage, std::vector<std::string> &keys) {
-+        // naga turns SPIR-V specialization constants into overrides with the constant's id, and only for the ones
-+        // the shader uses.
-+        std::vector<const RenderSpecConstant *> declared;
-+        for (const RenderSpecConstant &constant : specConstants) {
-+            if (stage.overrideIds.count(constant.index) > 0) {
-+                declared.emplace_back(&constant);
-             }
-         }
- 
--        const uint32_t groupCount = groups.empty() ? 0 : (groups.rbegin()->first + 1);
--        pipeline->groupEntries.resize(groupCount);
--        for (uint32_t g = 0; g < groupCount; g++) {
--            for (const auto &entry : groups[g]) {
--                pipeline->groupEntries[g].push_back(entry.second);
--            }
-+        std::vector<WGPUConstantEntry> entries;
-+        keys.clear();
-+        keys.reserve(declared.size());
-+        for (const RenderSpecConstant *constant : declared) {
-+            keys.emplace_back(std::to_string(constant->index));
-+        }
- 
--            WGPUBindGroupLayoutDescriptor groupDesc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
--            groupDesc.entryCount = pipeline->groupEntries[g].size();
--            groupDesc.entries = pipeline->groupEntries[g].data();
--            pipeline->groupLayouts.push_back(wgpuDeviceCreateBindGroupLayout(device->device, &groupDesc));
-+        for (size_t i = 0; i < declared.size(); i++) {
-+            WGPUConstantEntry entry = WGPU_CONSTANT_ENTRY_INIT;
-+            entry.key = toStringView(keys[i]);
-+            entry.value = double(declared[i]->value);
-+            entries.emplace_back(entry);
-         }
- 
--        WGPUPipelineLayoutDescriptor layoutDesc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
--        layoutDesc.bindGroupLayoutCount = pipeline->groupLayouts.size();
--        layoutDesc.bindGroupLayouts = pipeline->groupLayouts.data();
--        pipeline->layout = wgpuDeviceCreatePipelineLayout(device->device, &layoutDesc);
-+        return entries;
-     }
- 
--    // Runs create inside a validation error scope on the main thread and records any error on the pipeline.
--    static void createWithErrorScope(WebGPUDevice *device, WebGPUPipeline *pipeline, const std::function<void()> &create) {
--        webgpuRunOnMainAsync([&](std::function<void()> done) {
--            wgpuDevicePushErrorScope(device->device, WGPUErrorFilter_Validation);
--            create();
--
--            struct State {
--                WebGPUPipeline *pipeline;
--                std::function<void()> done;
--            };
-+    // WebGPUComputePipeline
- 
--            WGPUPopErrorScopeCallbackInfo callbackInfo = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
--            callbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
--            callbackInfo.userdata1 = new State{ pipeline, done };
--            callbackInfo.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *userdata1, void *) {
--                State *state = static_cast<State *>(userdata1);
--                if ((status == WGPUPopErrorScopeStatus_Success) && (type != WGPUErrorType_NoError)) {
--                    state->pipeline->valid = false;
--                    if (state->pipeline->error.empty()) {
--                        state->pipeline->error = toString(message);
--                    }
--                }
-+    WebGPUComputePipeline::WebGPUComputePipeline(WebGPUDevice *device, const RenderComputePipelineDesc &desc) : WebGPUPipeline(device, Type::Compute), computeStage(desc.computeShader) {
-+        this->desc = desc;
-+        this->desc.computeShader = nullptr;
-+        specConstants.assign(desc.specConstants, desc.specConstants + desc.specConstantsCount);
-+        this->desc.specConstants = nullptr;
-+        self = std::make_shared<WebGPUComputePipeline *>(this);
-+
-+        // The pipeline is built now for the layout its dispatches will likely resolve to, and again whenever a new
-+        // binding stage changes that layout (WebGPUShader), so it isn't built at its first dispatch. Built there, the
-+        // browser compiled it in line, with none of the page's GPU work running meanwhile: 50-125 ms each on Chrome's
-+        // GPU main thread on a profile's first visit, and in Firefox's GPU process up to 1.7 s of round trips with the
-+        // others built beside it (RT64's texture decode, framebuffer write and RSP pipelines, at a game's first frames
-+        // and first 3D: Dinosaur Planet's page lost sound at its boot's logos to them in both). Where the device builds
-+        // in the background (Chrome) it builds with createComputePipelineAsync; in Firefox, whose GPU process builds
-+        // every pipeline in line, with createComputePipeline at the next submission, which costs the GPU process the
-+        // build there (RT64's: at the launcher) instead. A wrong guess builds one no dispatch uses, and the dispatch
-+        // builds the one it needs, as before.
-+        const WebGPUShader *shader = static_cast<const WebGPUShader *>(desc.computeShader);
-+        const WebGPUPipelineLayout *pipelineLayout = static_cast<const WebGPUPipelineLayout *>(desc.pipelineLayout);
-+        if ((shader == nullptr) || (pipelineLayout == nullptr) || (pipelineLayout->setBindings.size() != pipelineLayout->descriptorSetCount)) {
-+            return;
-+        }
- 
--                state->done();
--                delete state;
--            };
-+        setBindings = pipelineLayout->setBindings;
-+        descriptorSetCount = pipelineLayout->descriptorSetCount;
-+        pushConstants = pipelineLayout->pushConstantsSize > 0;
-+        bindingTypes = shader->bindingTypes;
- 
--            wgpuDevicePopErrorScope(device->device, callbackInfo);
--        });
-+        device->computePipelines.insert(this);
-+        buildPredicted();
-+    }
- 
--        if (!pipeline->valid) {
--            fprintf(stderr, "[webgpu] pipeline creation failed: %s\n", pipeline->error.c_str());
-+    WebGPUComputePipeline::~WebGPUComputePipeline() {
-+        *self = nullptr;
-+        device->computePipelines.erase(this);
-+        for (auto &it : pipelines) {
-+            wgpuComputePipelineRelease(it.second);
-         }
-     }
- 
--    // WebGPUFramebuffer
-+    void WebGPUComputePipeline::buildPredicted(bool now) {
-+        // Firefox builds it in line, so it waits for the next submission (WebGPUCommandQueue::executeCommandLists()):
-+        // RT64 makes its compute pipelines before the shaders whose binding stages change their layouts, and building
-+        // each where it was made built 8 of the 21 twice, 29 builds in 1.9 s of Firefox's GPU process at Dinosaur
-+        // Planet's launcher.
-+        if (!device->capabilities.backgroundPipelineBuilds && !now) {
-+            predictionPending = true;
-+            device->computePredictionsPending = true;
-+            return;
-+        }
  
 -    static WGPUTextureView createAttachmentView(const WebGPUTexture *texture) {
 -        WGPUTextureViewDescriptor viewDesc = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
@@ -2904,11 +2749,13 @@ index 7d9119e..388236a 100644
 -        viewDesc.arrayLayerCount = 1;
 -        return wgpuTextureCreateView(texture->texture, &viewDesc);
 -    }
-+        predictionPending = false;
-+        WGPUPipelineLayout layout = predictLayout();
-+        if ((layout == nullptr) || (pipelines.find(layout) != pipelines.end()) || (pending.find(layout) != pending.end())) {
-+            return;
-+        }
++                break;
++            }
++            case RenderDescriptorRangeType::TEXTURE:
++            case RenderDescriptorRangeType::READ_WRITE_TEXTURE: {
++                if (binding.texture == nullptr) {
++                    continue;
++                }
  
 -    WebGPUFramebuffer::WebGPUFramebuffer(WebGPUDevice *device, const RenderFramebufferDesc &desc) {
 -        depthReadOnly = desc.depthAttachmentReadOnly;
@@ -2943,107 +2790,137 @@ index 7d9119e..388236a 100644
 -
 -                    WGPUTextureViewDescriptor viewDesc = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
 -                    view = wgpuTextureCreateView(standIn.standIn, &viewDesc);
--                }
--                else {
++                const RenderTextureDesc &textureDesc = binding.texture->desc;
++                const RenderTextureViewDesc *viewDesc = (binding.textureView != nullptr) ? &binding.textureView->desc : nullptr;
++                const RenderFormat format = ((viewDesc != nullptr) && (viewDesc->format != RenderFormat::UNKNOWN)) ? viewDesc->format : textureDesc.format;
++                layoutEntry = layoutEntryFor(device, binding.type, binding.binding, format, viewDimension(textureDesc, viewDesc), textureDesc.multisampling.sampleCount > 1, nullptr, key);
++                WebGPUTexture *texture = const_cast<WebGPUTexture *>(binding.texture);
++                if (binding.textureView != nullptr) {
++                    groupEntry.textureView = binding.textureView->view;
+                 }
+                 else {
 -                    if (mismatched) {
 -                        device->reportError("a multisampled color target smaller than its depth buffer can't be rendered");
 -                    }
-+        std::vector<std::string> keys;
-+        std::vector<WGPUConstantEntry> constants = toConstantEntries(specConstants, computeStage, keys);
-+        WGPUComputePipelineDescriptor pipelineDesc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-+        pipelineDesc.layout = layout;
-+        pipelineDesc.compute.module = computeStage.module;
-+        pipelineDesc.compute.entryPoint = toStringView(computeStage.entryPointName);
-+        pipelineDesc.compute.constantCount = constants.size();
-+        pipelineDesc.compute.constants = constants.data();
- 
+-
 -                    view = createAttachmentView(texture);
--                }
-+        if (!device->capabilities.backgroundPipelineBuilds) {
-+            pipelines[layout] = wgpuDeviceCreateComputePipeline(device->device, &pipelineDesc);
-+            return;
-+        }
- 
++                    groupEntry.textureView = (binding.type == RenderDescriptorRangeType::READ_WRITE_TEXTURE) ? texture->getStorageView() : texture->getDefaultView();
+                 }
+-
 -                ownedViews.push_back(view);
 -                colorViews.push_back(view);
 -                colorFormats.push_back(texture->format);
 -                sampleCount = textureSamples;
--            }
-+        WGPUCreateComputePipelineAsyncCallbackInfo callbackInfo = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
-+        callbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
-+        callbackInfo.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline result, WGPUStringView message, void *userdata1, void *userdata2) {
-+            std::shared_ptr<WebGPUComputePipeline *> *pointer = static_cast<std::shared_ptr<WebGPUComputePipeline *> *>(userdata1);
-+            WebGPUComputePipeline *pipeline = **pointer;
-+            delete pointer;
++                break;
+             }
++            case RenderDescriptorRangeType::SAMPLER: {
++                if (binding.sampler == nullptr) {
++                    continue;
++                }
  
 -            // Draws, viewports and scissors follow the color target, as Vulkan's render area would.
 -            if (desc.colorAttachmentsCount > 0) {
 -                const WebGPUTexture *first = static_cast<const WebGPUTexture *>(desc.colorAttachments[0]);
 -                width = first->desc.width;
 -                height = first->desc.height;
-+            if ((status != WGPUCreatePipelineAsyncStatus_Success) && (status != WGPUCreatePipelineAsyncStatus_CallbackCancelled)) {
-+                fprintf(stderr, "plume WebGPU: a compute pipeline built in the background failed: %.*s\n", int(message.length), message.data);
-             }
--        });
--    }
- 
--    WebGPUFramebuffer::~WebGPUFramebuffer() {
--        releaseLater([views = ownedViews, standIns = standIns]() {
--            for (WGPUTextureView view : views) {
--                wgpuTextureViewRelease(view);
-+            WGPUPipelineLayout layout = static_cast<WGPUPipelineLayout>(userdata2);
-+            if (pipeline != nullptr) {
-+                pipeline->pending.erase(layout);
-             }
- 
--            for (const ColorStandIn &standIn : standIns) {
--                wgpuTextureRelease(standIn.standIn);
-+            if (result == nullptr) {
-+                return;
++                layoutEntry = layoutEntryFor(device, binding.type, binding.binding, RenderFormat::UNKNOWN, WGPUTextureViewDimension_Undefined, false, &binding.sampler->desc, key);
++                groupEntry.sampler = binding.sampler->sampler;
++                break;
              }
 -        });
 -    }
 -
+-    WebGPUFramebuffer::~WebGPUFramebuffer() {
+-        releaseLater([views = ownedViews, standIns = standIns]() {
+-            for (WGPUTextureView view : views) {
+-                wgpuTextureViewRelease(view);
++            default:
++                assert(false && "Unsupported descriptor type.");
++                continue;
+             }
+ 
+-            for (const ColorStandIn &standIn : standIns) {
+-                wgpuTextureRelease(standIn.standIn);
+-            }
+-        });
+-    }
++            // What the entry binds, for the device's bind group cache: a texture without a view binds its default one, or
++            // on a storage slot its storage view (the layout's key tells the two apart).
++            uint64_t serial = 0;
++            if (groupEntry.buffer != nullptr) serial = binding.buffer->handleSerial;
++            else if (groupEntry.sampler != nullptr) serial = binding.sampler->handleSerial;
++            else if (binding.textureView != nullptr) serial = binding.textureView->handleSerial;
++            else serial = binding.texture->handleSerial;
++            appendKey(entriesKey, 'e', uint32_t(binding.binding), uint64_t(serial), uint64_t(groupEntry.offset), uint64_t(groupEntry.size));
++            layoutEntries.emplace_back(layoutEntry);
++            groupEntries.emplace_back(groupEntry);
++        }
+ 
 -    static void copyStandIns(WGPUCommandEncoder encoder, const WebGPUFramebuffer *framebuffer, bool toStandIn) {
 -        for (const WebGPUFramebuffer::ColorStandIn &standIn : framebuffer->standIns) {
 -            WGPUTexelCopyTextureInfo real = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
 -            WGPUTexelCopyTextureInfo stand = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
 -            real.texture = standIn.real;
 -            stand.texture = standIn.standIn;
++        layout = device->getBindGroupLayout(key, layoutEntries);
++        layoutKey = key;
++        layoutWithPushConstants = nullptr;
++        releaseGroupsWithPushConstants();
  
 -            const WGPUExtent3D size = { standIn.width, standIn.height, 1 };
 -            wgpuCommandEncoderCopyTextureToTexture(encoder, toStandIn ? &real : &stand, toStandIn ? &stand : &real, &size);
--        }
--    }
-+            // Gone, or built in place by a dispatch that came first.
-+            if ((pipeline == nullptr) || (pipeline->pipelines.find(layout) != pipeline->pipelines.end())) {
-+                wgpuComputePipelineRelease(result);
-+                return;
-+            }
++        if (bindGroup != nullptr) {
++            wgpuBindGroupRelease(bindGroup);
+         }
++
++        // A layout lives as long as the device, so its address names it.
++        groupKey.clear();
++        appendKey(groupKey, 'l', reinterpret_cast<uintptr_t>(layout));
++        groupKey += entriesKey;
++        bindGroup = device->getBindGroup(groupKey, layout, groupEntries);
++        dirty = false;
+     }
  
 -    uint32_t WebGPUFramebuffer::getWidth() const {
 -        return width;
--    }
-+            pipeline->pipelines[layout] = result;
-+        };
++    // A set in group 3 of a layout with push constants shares the group with them: its layout and bind groups get the
++    // push constant block's binding too, a bind group for each ring chunk and block size it is drawn with.
++    WGPUBindGroupLayout WebGPUDescriptorSet::getLayoutWithPushConstants() {
++        if (layoutWithPushConstants == nullptr) {
++            std::vector<WGPUBindGroupLayoutEntry> entries = layoutEntries;
++            entries.emplace_back(device->pushConstantsEntry);
++            layoutWithPushConstants = device->getBindGroupLayout(layoutKey + "pushConstants;", entries);
++        }
++
++        return layoutWithPushConstants;
+     }
  
 -    uint32_t WebGPUFramebuffer::getHeight() const {
 -        return height;
-+        callbackInfo.userdata1 = new std::shared_ptr<WebGPUComputePipeline *>(self);
-+        callbackInfo.userdata2 = layout;
-+        pending.insert(layout);
-+        wgpuDeviceCreateComputePipelineAsync(device->device, &pipelineDesc, callbackInfo);
++    // Keyed by the chunk's id and not its buffer: a command list's chunks die with it, and a later buffer at the same
++    // address must not find a group of the destroyed one.
++    WGPUBindGroup WebGPUDescriptorSet::getBindGroupWithPushConstants(WGPUBuffer buffer, uint64_t chunkId, uint32_t bindingSize) {
++        WGPUBindGroup &group = groupsWithPushConstants[{ chunkId, bindingSize }];
++        if (group == nullptr) {
++            std::vector<WGPUBindGroupEntry> entries = groupEntries;
++            WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
++            entry.binding = PushConstantsBinding;
++            entry.buffer = buffer;
++            entry.size = bindingSize;
++            entries.emplace_back(entry);
++            static thread_local std::string key;
++            key.assign(groupKey);
++            appendKey(key, 'c', uint64_t(chunkId), uint32_t(bindingSize));
++            group = device->getBindGroup(key, getLayoutWithPushConstants(), entries);
++        }
++
++        return group;
      }
  
 -    // Replay state for one submission, on the main thread.
-+    // What a texture or sampler binding's WGSL type says of what is bound there: a storage texture's format, a sampled
-+    // texture's kind of format (a filterable float one for f32), the view's dimension, and a sampler's kind.
-+    static bool fromWGSLType(const std::string &type, RenderFormat &format, WGPUTextureViewDimension &dimension, bool &multisampled, RenderSamplerDesc &samplerDesc) {
-+        auto startsWith = [&](const char *prefix) { return type.compare(0, strlen(prefix), prefix) == 0; };
-+        if (type == "sampler") {
-+            samplerDesc.minFilter = RenderFilter::LINEAR;
-+            samplerDesc.comparisonEnabled = false;
-+            return true;
++    void WebGPUDescriptorSet::releaseGroupsWithPushConstants() {
++        for (auto &it : groupsWithPushConstants) {
++            wgpuBindGroupRelease(it.second);
 +        }
  
 -    struct WebGPUBindPoint {
@@ -3054,20 +2931,15 @@ index 7d9119e..388236a 100644
 -        uint32_t pushOffset = 0;
 -        bool groupsDirty = true;
 -    };
-+        if (type == "sampler_comparison") {
-+            samplerDesc.comparisonEnabled = true;
-+            return true;
-+        }
++        groupsWithPushConstants.clear();
++    }
  
 -    struct WebGPUVertexBinding {
 -        const WebGPUBuffer *buffer = nullptr;
 -        uint64_t offset = 0;
 -        uint64_t size = 0;
 -    };
-+        const size_t open = type.find('<');
-+        if (!startsWith("texture_") || (open == std::string::npos)) {
-+            return false;
-+        }
++    // WebGPUPipeline
  
 -    struct WebGPUContext {
 -        WebGPUDevice *device = nullptr;
@@ -3118,6 +2990,339 @@ index 7d9119e..388236a 100644
 -            if ((renderPass == nullptr) && (framebuffer != nullptr) && hasPendingClears()) {
 -                beginRenderPass();
 -            }
++    WebGPUPipeline::WebGPUPipeline(WebGPUDevice *device, Type type) {
++        assert(device != nullptr);
++        assert(type != Type::Unknown);
+ 
+-            if (renderPass != nullptr) {
+-                wgpuRenderPassEncoderEnd(renderPass);
+-                wgpuRenderPassEncoderRelease(renderPass);
+-                renderPass = nullptr;
+-                copyStandIns(encoder, framebuffer, false);
+-            }
+-        }
+-
+-        void beginRenderPass() {
+-            endComputePass();
+-
+-            std::vector<WGPURenderPassColorAttachment> colors(framebuffer->colorViews.size());
+-            for (size_t i = 0; i < colors.size(); i++) {
+-                colors[i] = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+-                colors[i].view = framebuffer->colorViews[i];
+-                colors[i].depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+-                colors[i].loadOp = colorClearPending[i] ? WGPULoadOp_Clear : WGPULoadOp_Load;
+-                colors[i].storeOp = WGPUStoreOp_Store;
+-                colors[i].clearValue = colorClearValues[i];
+-                colorClearPending[i] = false;
+-            }
+-
+-            WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+-            WGPURenderPassDescriptor passDesc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+-            passDesc.colorAttachmentCount = colors.size();
+-            passDesc.colorAttachments = colors.data();
+-            if (framebuffer->depthView != nullptr) {
+-                depth.view = framebuffer->depthView;
+-                // NaN (the descriptor default) is rejected even on an attachment that never clears.
+-                depth.depthClearValue = depthClearValue;
+-                if (framebuffer->depthReadOnly) {
+-                    depth.depthReadOnly = true;
+-                }
+-                else {
+-                    depth.depthLoadOp = depthClearPending ? WGPULoadOp_Clear : WGPULoadOp_Load;
+-                    depth.depthStoreOp = WGPUStoreOp_Store;
+-                    depth.depthClearValue = depthClearValue;
+-                }
++        this->device = device;
++        this->type = type;
++    }
+ 
+-                if (hasStencil(framebuffer->depthFormat)) {
+-                    depth.stencilLoadOp = stencilClearPending ? WGPULoadOp_Clear : WGPULoadOp_Load;
+-                    depth.stencilStoreOp = WGPUStoreOp_Store;
+-                    depth.stencilClearValue = stencilClearValue;
+-                }
++    WebGPUPipeline::~WebGPUPipeline() { }
++
++    void WebGPUPipeline::setName(const std::string &name) { }
++
++    RenderPipelineProgram WebGPUPipeline::getProgram(const std::string &name) const {
++        assert(false && "Pipeline programs are only for raytracing.");
++        return RenderPipelineProgram();
++    }
+ 
+-                passDesc.depthStencilAttachment = &depth;
++    static std::vector<WGPUConstantEntry> toConstantEntries(const std::vector<RenderSpecConstant> &specConstants, const WebGPUShaderStage &stage, std::vector<std::string> &keys) {
++        // naga turns SPIR-V specialization constants into overrides with the constant's id, and only for the ones
++        // the shader uses.
++        std::vector<const RenderSpecConstant *> declared;
++        for (const RenderSpecConstant &constant : specConstants) {
++            if (stage.overrideIds.count(constant.index) > 0) {
++                declared.emplace_back(&constant);
+             }
++        }
+ 
+-            depthClearPending = false;
+-            stencilClearPending = false;
+-            copyStandIns(encoder, framebuffer, true);
+-            renderPass = wgpuCommandEncoderBeginRenderPass(encoder, &passDesc);
+-            graphicsPipelineDirty = true;
+-            graphics.groupsDirty = true;
+-            vertexBuffersDirty = true;
+-            indexBufferDirty = true;
+-            viewportDirty = true;
+-            scissorDirty = true;
++        std::vector<WGPUConstantEntry> entries;
++        keys.clear();
++        keys.reserve(declared.size());
++        for (const RenderSpecConstant *constant : declared) {
++            keys.emplace_back(std::to_string(constant->index));
+         }
+ 
+-        void beginComputePass() {
+-            if (computePass != nullptr) {
+-                return;
+-            }
++        for (size_t i = 0; i < declared.size(); i++) {
++            WGPUConstantEntry entry = WGPU_CONSTANT_ENTRY_INIT;
++            entry.key = toStringView(keys[i]);
++            entry.value = double(declared[i]->value);
++            entries.emplace_back(entry);
++        }
++
++        return entries;
++    }
+ 
+-            endPasses();
++    // WebGPUComputePipeline
+ 
+-            WGPUComputePassDescriptor passDesc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+-            computePass = wgpuCommandEncoderBeginComputePass(encoder, &passDesc);
+-            computePipelineDirty = true;
+-            compute.groupsDirty = true;
++    WebGPUComputePipeline::WebGPUComputePipeline(WebGPUDevice *device, const RenderComputePipelineDesc &desc) : WebGPUPipeline(device, Type::Compute), computeStage(desc.computeShader) {
++        this->desc = desc;
++        this->desc.computeShader = nullptr;
++        specConstants.assign(desc.specConstants, desc.specConstants + desc.specConstantsCount);
++        this->desc.specConstants = nullptr;
++        self = std::make_shared<WebGPUComputePipeline *>(this);
++
++        // The pipeline is built now for the layout its dispatches will likely resolve to, and again whenever a new
++        // binding stage changes that layout (WebGPUShader), so it isn't built at its first dispatch. Built there, the
++        // browser compiled it in line, with none of the page's GPU work running meanwhile: 50-125 ms each on Chrome's
++        // GPU main thread on a profile's first visit, and in Firefox's GPU process up to 1.7 s of round trips with the
++        // others built beside it (RT64's texture decode, framebuffer write and RSP pipelines, at a game's first frames
++        // and first 3D: Dinosaur Planet's page lost sound at its boot's logos to them in both). Where the device builds
++        // in the background (Chrome) it builds with createComputePipelineAsync; in Firefox, whose GPU process builds
++        // every pipeline in line, with createComputePipeline at the next submission, which costs the GPU process the
++        // build there (RT64's: at the launcher) instead. A wrong guess builds one no dispatch uses, and the dispatch
++        // builds the one it needs, as before.
++        const WebGPUShader *shader = static_cast<const WebGPUShader *>(desc.computeShader);
++        const WebGPUPipelineLayout *pipelineLayout = static_cast<const WebGPUPipelineLayout *>(desc.pipelineLayout);
++        if ((shader == nullptr) || (pipelineLayout == nullptr) || (pipelineLayout->setBindings.size() != pipelineLayout->descriptorSetCount)) {
++            return;
+         }
+ 
+-        uint32_t pushOffsetFor(WebGPUBindPoint &bindPoint) {
+-            if (bindPoint.pushDirty) {
+-                bindPoint.pushOffset = uint32_t(pushStaging.size());
+-                pushStaging.insert(pushStaging.end(), bindPoint.pushConstants, bindPoint.pushConstants + WebGPUPushConstantStride);
+-                bindPoint.pushDirty = false;
+-            }
++        setBindings = pipelineLayout->setBindings;
++        descriptorSetCount = pipelineLayout->descriptorSetCount;
++        pushConstants = pipelineLayout->pushConstantsSize > 0;
++        bindingTypes = shader->bindingTypes;
++
++        device->computePipelines.insert(this);
++        buildPredicted();
++    }
+ 
+-            return bindPoint.pushOffset;
++    WebGPUComputePipeline::~WebGPUComputePipeline() {
++        *self = nullptr;
++        device->computePipelines.erase(this);
++        for (auto &it : pipelines) {
++            wgpuComputePipelineRelease(it.second);
+         }
++    }
+ 
+-        WGPUBindGroup bindGroupFor(const WebGPUPipeline *pipeline, const WebGPUBindPoint &bindPoint, uint32_t groupIndex) {
+-            const WGPUBindGroupLayout groupLayout = pipeline->groupLayouts[groupIndex];
+-            WebGPUDescriptorSet *set = (groupIndex < 8) ? bindPoint.sets[groupIndex] : nullptr;
+-            WebGPUDescriptorSet::CachedGroup &cached = (set != nullptr) ? set->groups[groupLayout] : device->setlessGroups[groupLayout];
+-            const uint64_t generation = (set != nullptr) ? set->generation.load() : 0;
+-            if ((cached.group != nullptr) && (cached.generation == generation) && (cached.ringGeneration == device->pushRingGeneration)) {
+-                return cached.group;
+-            }
++    void WebGPUComputePipeline::buildPredicted(bool now) {
++        // Firefox builds it in line, so it waits for the next submission (WebGPUCommandQueue::executeCommandLists()):
++        // RT64 makes its compute pipelines before the shaders whose binding stages change their layouts, and building
++        // each where it was made built 8 of the 21 twice, 29 builds in 1.9 s of Firefox's GPU process at Dinosaur
++        // Planet's launcher.
++        if (!device->capabilities.backgroundPipelineBuilds && !now) {
++            predictionPending = true;
++            device->computePredictionsPending = true;
++            return;
++        }
+ 
+-            const std::vector<WGPUBindGroupLayoutEntry> &layoutEntries = pipeline->groupEntries[groupIndex];
+-            std::vector<WGPUBindGroupEntry> entries;
+-            for (const WGPUBindGroupLayoutEntry &layoutEntry : layoutEntries) {
+-                WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
+-                entry.binding = layoutEntry.binding;
+-                if ((groupIndex == WebGPUPushConstantSet) && (layoutEntry.binding == WebGPUPushConstantBinding)) {
+-                    entry.buffer = device->pushRing;
+-                    entry.size = WebGPUPushConstantStride;
+-                    entries.push_back(entry);
+-                    continue;
+-                }
++        predictionPending = false;
++        WGPUPipelineLayout layout = predictLayout();
++        if ((layout == nullptr) || (pipelines.find(layout) != pipelines.end()) || (pending.find(layout) != pending.end())) {
++            return;
++        }
+ 
+-                const WebGPUDescriptor *descriptor = (set != nullptr) ? set->find(layoutEntry.binding) : nullptr;
+-                if (layoutEntry.buffer.type != WGPUBufferBindingType_BindingNotUsed) {
+-                    if ((descriptor != nullptr) && (descriptor->buffer != nullptr)) {
+-                        entry.buffer = descriptor->buffer->buffer;
+-                        entry.offset = descriptor->offset;
+-                        entry.size = (descriptor->size > 0) ? descriptor->size : WGPU_WHOLE_SIZE;
++        std::vector<std::string> keys;
++        std::vector<WGPUConstantEntry> constants = toConstantEntries(specConstants, computeStage, keys);
++        WGPUComputePipelineDescriptor pipelineDesc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
++        pipelineDesc.layout = layout;
++        pipelineDesc.compute.module = computeStage.module;
++        pipelineDesc.compute.entryPoint = toStringView(computeStage.entryPointName);
++        pipelineDesc.compute.constantCount = constants.size();
++        pipelineDesc.compute.constants = constants.data();
+ 
+-                        // Uniform bindings round up to the shader's 16-byte padded size where the buffer has room.
+-                        if ((entry.size != WGPU_WHOLE_SIZE) && (layoutEntry.buffer.type == WGPUBufferBindingType_Uniform)) {
+-                            entry.size = std::min((entry.size + 15) & ~uint64_t(15), descriptor->buffer->allocatedSize - entry.offset);
+-                        }
+-                    }
+-                }
+-                else if (layoutEntry.sampler.type != WGPUSamplerBindingType_BindingNotUsed) {
+-                    if ((descriptor != nullptr) && (descriptor->sampler != nullptr)) {
+-                        entry.sampler = descriptor->sampler;
+-                    }
+-                    else if (bindPoint.layout != nullptr) {
+-                        auto it = bindPoint.layout->immutableSamplers.find((uint64_t(groupIndex) << 32) | layoutEntry.binding);
+-                        if (it != bindPoint.layout->immutableSamplers.end()) {
+-                            entry.sampler = it->second;
+-                        }
+-                    }
+-                }
+-                else if (descriptor != nullptr) {
+-                    entry.textureView = descriptor->view;
+-                }
++        if (!device->capabilities.backgroundPipelineBuilds) {
++            pipelines[layout] = wgpuDeviceCreateComputePipeline(device->device, &pipelineDesc);
++            return;
++        }
+ 
+-                if ((entry.buffer == nullptr) && (entry.sampler == nullptr) && (entry.textureView == nullptr)) {
+-                    device->reportError("set " + std::to_string(groupIndex) + " binding " + std::to_string(layoutEntry.binding) + " has nothing bound; the draw is skipped");
+-                    return nullptr;
+-                }
++        WGPUCreateComputePipelineAsyncCallbackInfo callbackInfo = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
++        callbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
++        callbackInfo.callback = [](WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline result, WGPUStringView message, void *userdata1, void *userdata2) {
++            std::shared_ptr<WebGPUComputePipeline *> *pointer = static_cast<std::shared_ptr<WebGPUComputePipeline *> *>(userdata1);
++            WebGPUComputePipeline *pipeline = **pointer;
++            delete pointer;
+ 
+-                entries.push_back(entry);
++            if ((status != WGPUCreatePipelineAsyncStatus_Success) && (status != WGPUCreatePipelineAsyncStatus_CallbackCancelled)) {
++                fprintf(stderr, "plume WebGPU: a compute pipeline built in the background failed: %.*s\n", int(message.length), message.data);
+             }
+ 
+-            WGPUBindGroupDescriptor groupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+-            groupDesc.layout = groupLayout;
+-            groupDesc.entryCount = entries.size();
+-            groupDesc.entries = entries.data();
+-            if (cached.group != nullptr) {
+-                wgpuBindGroupRelease(cached.group);
++            WGPUPipelineLayout layout = static_cast<WGPUPipelineLayout>(userdata2);
++            if (pipeline != nullptr) {
++                pipeline->pending.erase(layout);
+             }
+ 
+-            cached.group = wgpuDeviceCreateBindGroup(device->device, &groupDesc);
+-            cached.generation = generation;
+-            cached.ringGeneration = device->pushRingGeneration;
+-            return cached.group;
+-        }
++            if (result == nullptr) {
++                return;
++            }
+ 
+-        // Binds every group the pipeline uses; false skips the draw or dispatch.
+-        template <typename SetBindGroup>
+-        bool bindGroups(const WebGPUPipeline *pipeline, WebGPUBindPoint &bindPoint, SetBindGroup setBindGroup) {
+-            for (uint32_t g = 0; g < pipeline->groupLayouts.size(); g++) {
+-                const bool usesPush = (g == WebGPUPushConstantSet) && std::any_of(pipeline->groupEntries[g].begin(), pipeline->groupEntries[g].end(), [](const WGPUBindGroupLayoutEntry &entry) {
+-                    return entry.buffer.hasDynamicOffset;
+-                });
++            // Gone, or built in place by a dispatch that came first.
++            if ((pipeline == nullptr) || (pipeline->pipelines.find(layout) != pipeline->pipelines.end())) {
++                wgpuComputePipelineRelease(result);
++                return;
++            }
+ 
+-                if (!bindPoint.groupsDirty && !(usesPush && bindPoint.pushDirty)) {
+-                    continue;
+-                }
++            pipeline->pipelines[layout] = result;
++        };
+ 
+-                WGPUBindGroup group = bindGroupFor(pipeline, bindPoint, g);
+-                if (group == nullptr) {
+-                    return false;
+-                }
++        callbackInfo.userdata1 = new std::shared_ptr<WebGPUComputePipeline *>(self);
++        callbackInfo.userdata2 = layout;
++        pending.insert(layout);
++        wgpuDeviceCreateComputePipelineAsync(device->device, &pipelineDesc, callbackInfo);
++    }
+ 
+-                if (usesPush) {
+-                    const uint32_t offset = pushOffsetFor(bindPoint);
+-                    setBindGroup(g, group, 1, &offset);
+-                }
+-                else {
+-                    setBindGroup(g, group, 0, nullptr);
+-                }
+-            }
++    // What a texture or sampler binding's WGSL type says of what is bound there: a storage texture's format, a sampled
++    // texture's kind of format (a filterable float one for f32), the view's dimension, and a sampler's kind.
++    static bool fromWGSLType(const std::string &type, RenderFormat &format, WGPUTextureViewDimension &dimension, bool &multisampled, RenderSamplerDesc &samplerDesc) {
++        auto startsWith = [&](const char *prefix) { return type.compare(0, strlen(prefix), prefix) == 0; };
++        if (type == "sampler") {
++            samplerDesc.minFilter = RenderFilter::LINEAR;
++            samplerDesc.comparisonEnabled = false;
++            return true;
++        }
+ 
+-            bindPoint.groupsDirty = false;
++        if (type == "sampler_comparison") {
++            samplerDesc.comparisonEnabled = true;
+             return true;
+         }
+ 
+-        bool flushGraphics() {
+-            if ((graphicsPipeline == nullptr) || !graphicsPipeline->valid || (framebuffer == nullptr)) {
+-                return false;
+-            }
++        const size_t open = type.find('<');
++        if (!startsWith("texture_") || (open == std::string::npos)) {
++            return false;
++        }
+ 
+-            if (renderPass == nullptr) {
+-                beginRenderPass();
+-            }
 +        std::string kind = type.substr(strlen("texture_"), open - strlen("texture_"));
 +        const std::string argument = type.substr(open + 1, type.find_first_of(",>", open) - open - 1);
 +        const bool storage = (kind.compare(0, strlen("storage_"), "storage_") == 0);
@@ -3144,47 +3349,32 @@ index 7d9119e..388236a 100644
 +            { "r32float", RenderFormat::R32_FLOAT }, { "r32uint", RenderFormat::R32_UINT }, { "r32sint", RenderFormat::R32_SINT },
 +        };
  
--            if (renderPass != nullptr) {
--                wgpuRenderPassEncoderEnd(renderPass);
--                wgpuRenderPassEncoderRelease(renderPass);
--                renderPass = nullptr;
--                copyStandIns(encoder, framebuffer, false);
+-            if (graphicsPipelineDirty) {
+-                wgpuRenderPassEncoderSetPipeline(renderPass, graphicsPipeline->render);
+-                wgpuRenderPassEncoderSetStencilReference(renderPass, graphicsPipeline->stencilReference);
+-                graphicsPipelineDirty = false;
+-                graphics.groupsDirty = true;
 +        for (const auto &it : formats) {
 +            if (argument == it.first) {
 +                format = it.second;
 +                return true;
              }
-         }
++        }
  
--        void beginRenderPass() {
--            endComputePass();
+-            const bool bound = bindGroups(graphicsPipeline, graphics, [&](uint32_t g, WGPUBindGroup group, size_t offsetCount, const uint32_t *offsets) {
+-                wgpuRenderPassEncoderSetBindGroup(renderPass, g, group, offsetCount, offsets);
+-            });
 -
--            std::vector<WGPURenderPassColorAttachment> colors(framebuffer->colorViews.size());
--            for (size_t i = 0; i < colors.size(); i++) {
--                colors[i] = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
--                colors[i].view = framebuffer->colorViews[i];
--                colors[i].depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
--                colors[i].loadOp = colorClearPending[i] ? WGPULoadOp_Clear : WGPULoadOp_Load;
--                colors[i].storeOp = WGPUStoreOp_Store;
--                colors[i].clearValue = colorClearValues[i];
--                colorClearPending[i] = false;
+-            if (!bound) {
+-                return false;
 -            }
 +        return false;
 +    }
  
--            WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
--            WGPURenderPassDescriptor passDesc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
--            passDesc.colorAttachmentCount = colors.size();
--            passDesc.colorAttachments = colors.data();
--            if (framebuffer->depthView != nullptr) {
--                depth.view = framebuffer->depthView;
--                if (framebuffer->depthReadOnly) {
--                    depth.depthReadOnly = true;
--                }
--                else {
--                    depth.depthLoadOp = depthClearPending ? WGPULoadOp_Clear : WGPULoadOp_Load;
--                    depth.depthStoreOp = WGPUStoreOp_Store;
--                    depth.depthClearValue = depthClearValue;
+-            if (vertexBuffersDirty) {
+-                for (uint32_t i = 0; i < 16; i++) {
+-                    if (vertexBuffers[i].buffer != nullptr) {
+-                        wgpuRenderPassEncoderSetVertexBuffer(renderPass, i, vertexBuffers[i].buffer->buffer, vertexBuffers[i].offset, (vertexBuffers[i].size > 0) ? vertexBuffers[i].size : WGPU_WHOLE_SIZE);
 +    // The layout a dispatch with this pipeline resolves to when every binding of its sets is bound, as RT64 binds them
 +    // (WebGPUCommandList::resolveBindings()): the set layouts give each binding's type, and the shader a texture's
 +    // format and dimension and a sampler's kind. Null where they don't say (a texture the shader doesn't declare, a
@@ -3204,78 +3394,76 @@ index 7d9119e..388236a 100644
 +                    auto typeIt = bindingTypes.find({ i, binding.binding });
 +                    if ((typeIt == bindingTypes.end()) || !fromWGSLType(typeIt->second, format, dimension, multisampled, samplerDesc)) {
 +                        return nullptr;
-+                    }
+                     }
                  }
  
--                if (hasStencil(framebuffer->depthFormat)) {
--                    depth.stencilLoadOp = stencilClearPending ? WGPULoadOp_Clear : WGPULoadOp_Load;
--                    depth.stencilStoreOp = WGPUStoreOp_Store;
--                    depth.stencilClearValue = stencilClearValue;
--                }
+-                vertexBuffersDirty = false;
+-            }
+-
+-            if (indexBufferDirty && (indexBuffer.buffer != nullptr)) {
+-                wgpuRenderPassEncoderSetIndexBuffer(renderPass, indexBuffer.buffer->buffer, indexFormat, indexBuffer.offset, (indexBuffer.size > 0) ? indexBuffer.size : WGPU_WHOLE_SIZE);
+-                indexBufferDirty = false;
 +                entries.emplace_back(layoutEntryFor(device, binding.type, binding.binding, format, dimension, multisampled, &samplerDesc, key));
-+            }
+             }
  
--                passDesc.depthStencilAttachment = &depth;
+-            if (viewportDirty && viewportSet) {
+-                wgpuRenderPassEncoderSetViewport(renderPass, viewport.x, viewport.y, viewport.width, viewport.height, viewport.minDepth, viewport.maxDepth);
+-                viewportDirty = false;
 +            WGPUBindGroupLayout setLayout = device->getBindGroupLayout(key, entries);
 +            if (pushConstants && (i == PushConstantsGroup)) {
 +                entries.emplace_back(device->pushConstantsEntry);
 +                setLayout = device->getBindGroupLayout(key + "pushConstants;", entries);
              }
  
--            depthClearPending = false;
--            stencilClearPending = false;
--            copyStandIns(encoder, framebuffer, true);
--            renderPass = wgpuCommandEncoderBeginRenderPass(encoder, &passDesc);
--            graphicsPipelineDirty = true;
--            graphics.groupsDirty = true;
--            vertexBuffersDirty = true;
--            indexBufferDirty = true;
--            viewportDirty = true;
--            scissorDirty = true;
+-            if (scissorDirty) {
+-                int32_t left = 0;
+-                int32_t top = 0;
+-                int32_t right = int32_t(framebuffer->width);
+-                int32_t bottom = int32_t(framebuffer->height);
+-                if (scissorSet) {
+-                    left = std::clamp(scissor.left, 0, right);
+-                    top = std::clamp(scissor.top, 0, bottom);
+-                    right = std::clamp(scissor.right, left, right);
+-                    bottom = std::clamp(scissor.bottom, top, bottom);
+-                }
 +            layouts.emplace_back(setLayout);
-         }
++        }
  
--        void beginComputePass() {
--            if (computePass != nullptr) {
--                return;
+-                wgpuRenderPassEncoderSetScissorRect(renderPass, uint32_t(left), uint32_t(top), uint32_t(right - left), uint32_t(bottom - top));
+-                scissorDirty = false;
 +        if (pushConstants && (descriptorSetCount <= PushConstantsGroup)) {
 +            while (layouts.size() < PushConstantsGroup) {
 +                layouts.emplace_back(device->emptyLayout);
              }
  
--            endPasses();
--
--            WGPUComputePassDescriptor passDesc = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
--            computePass = wgpuCommandEncoderBeginComputePass(encoder, &passDesc);
--            computePipelineDirty = true;
--            compute.groupsDirty = true;
+-            return true;
 +            layouts.emplace_back(device->pushConstantsLayout);
          }
  
--        uint32_t pushOffsetFor(WebGPUBindPoint &bindPoint) {
--            if (bindPoint.pushDirty) {
--                bindPoint.pushOffset = uint32_t(pushStaging.size());
--                pushStaging.insert(pushStaging.end(), bindPoint.pushConstants, bindPoint.pushConstants + WebGPUPushConstantStride);
--                bindPoint.pushDirty = false;
--            }
+-        WGPURenderPipeline rectClearPipeline(int32_t colorIndex) {
+-            auto &rectClear = device->rectClear;
+-            if (rectClear.module == nullptr) {
+-                std::string wgsl =
+-                    "struct Clear { color : vec4<f32>, depth : f32 }\n"
+-                    "@group(0) @binding(0) var<uniform> clearValue : Clear;\n"
+-                    "@vertex fn vs(@builtin(vertex_index) i : u32) -> @builtin(position) vec4<f32> {\n"
+-                    "  let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));\n"
+-                    "  return vec4<f32>(uv * 2.0 - 1.0, clearValue.depth, 1.0);\n"
+-                    "}\n";
 +        return device->getPipelineLayout(layouts);
 +    }
  
--            return bindPoint.pushOffset;
+-                for (uint32_t i = 0; i < 8; i++) {
+-                    wgsl += "@fragment fn fs" + std::to_string(i) + "() -> @location(" + std::to_string(i) + ") vec4<f32> { return clearValue.color; }\n";
+-                }
 +    WGPUComputePipeline WebGPUComputePipeline::get(WGPUPipelineLayout layout) {
 +        auto it = pipelines.find(layout);
 +        if (it != pipelines.end()) {
 +            return it->second;
-         }
++        }
  
--        WGPUBindGroup bindGroupFor(const WebGPUPipeline *pipeline, const WebGPUBindPoint &bindPoint, uint32_t groupIndex) {
--            const WGPUBindGroupLayout groupLayout = pipeline->groupLayouts[groupIndex];
--            WebGPUDescriptorSet *set = (groupIndex < 8) ? bindPoint.sets[groupIndex] : nullptr;
--            WebGPUDescriptorSet::CachedGroup &cached = (set != nullptr) ? set->groups[groupLayout] : device->setlessGroups[groupLayout];
--            const uint64_t generation = (set != nullptr) ? set->generation.load() : 0;
--            if ((cached.group != nullptr) && (cached.generation == generation) && (cached.ringGeneration == device->pushRingGeneration)) {
--                return cached.group;
--            }
+-                WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
+-                source.code = toView(wgsl);
 +        std::vector<std::string> keys;
 +        std::vector<WGPUConstantEntry> constants = toConstantEntries(specConstants, computeStage, keys);
 +        WGPUComputePipelineDescriptor pipelineDesc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -3289,49 +3477,34 @@ index 7d9119e..388236a 100644
 +        return pipeline;
 +    }
  
--            const std::vector<WGPUBindGroupLayoutEntry> &layoutEntries = pipeline->groupEntries[groupIndex];
--            std::vector<WGPUBindGroupEntry> entries;
--            for (const WGPUBindGroupLayoutEntry &layoutEntry : layoutEntries) {
--                WGPUBindGroupEntry entry = WGPU_BIND_GROUP_ENTRY_INIT;
--                entry.binding = layoutEntry.binding;
--                if ((groupIndex == WebGPUPushConstantSet) && (layoutEntry.binding == WebGPUPushConstantBinding)) {
--                    entry.buffer = device->pushRing;
--                    entry.size = WebGPUPushConstantStride;
--                    entries.push_back(entry);
--                    continue;
--                }
+-                WGPUShaderModuleDescriptor moduleDesc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+-                moduleDesc.nextInChain = &source.chain;
+-                rectClear.module = wgpuDeviceCreateShaderModule(device->device, &moduleDesc);
 +    // WebGPUGraphicsPipeline
  
--                const WebGPUDescriptor *descriptor = (set != nullptr) ? set->find(layoutEntry.binding) : nullptr;
--                if (layoutEntry.buffer.type != WGPUBufferBindingType_BindingNotUsed) {
--                    if ((descriptor != nullptr) && (descriptor->buffer != nullptr)) {
--                        entry.buffer = descriptor->buffer->buffer;
--                        entry.offset = descriptor->offset;
--                        entry.size = (descriptor->size > 0) ? descriptor->size : WGPU_WHOLE_SIZE;
+-                WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+-                entry.binding = 0;
+-                entry.visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
+-                entry.buffer.type = WGPUBufferBindingType_Uniform;
+-                entry.buffer.hasDynamicOffset = true;
 +    WebGPUGraphicsPipeline::WebGPUGraphicsPipeline(WebGPUDevice *device, const RenderGraphicsPipelineDesc &desc) : WebGPUPipeline(device, Type::Graphics), vertexStage(desc.vertexShader), pixelStage(desc.pixelShader) {
 +        if (desc.geometryShader != nullptr) {
 +            PLUME_WEBGPU_UNSUPPORTED("geometry shaders are ignored");
 +        }
  
--                        // Uniform bindings round up to the shader's 16-byte padded size where the buffer has room.
--                        if ((entry.size != WGPU_WHOLE_SIZE) && (layoutEntry.buffer.type == WGPUBufferBindingType_Uniform)) {
--                            entry.size = std::min((entry.size + 15) & ~uint64_t(15), descriptor->buffer->allocatedSize - entry.offset);
--                        }
--                    }
--                }
--                else if (layoutEntry.sampler.type != WGPUSamplerBindingType_BindingNotUsed) {
--                    if ((descriptor != nullptr) && (descriptor->sampler != nullptr)) {
--                        entry.sampler = descriptor->sampler;
--                    }
--                    else if (bindPoint.layout != nullptr) {
--                        auto it = bindPoint.layout->immutableSamplers.find((uint64_t(groupIndex) << 32) | layoutEntry.binding);
--                        if (it != bindPoint.layout->immutableSamplers.end()) {
--                            entry.sampler = it->second;
--                        }
+-                WGPUBindGroupLayoutDescriptor groupDesc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+-                groupDesc.entryCount = 1;
+-                groupDesc.entries = &entry;
+-                rectClear.groupLayout = wgpuDeviceCreateBindGroupLayout(device->device, &groupDesc);
 +        if (desc.logicOpEnabled) {
 +            PLUME_WEBGPU_UNSUPPORTED("logic ops are ignored");
 +        }
-+
+ 
+-                WGPUPipelineLayoutDescriptor layoutDesc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+-                layoutDesc.bindGroupLayoutCount = 1;
+-                layoutDesc.bindGroupLayouts = &rectClear.groupLayout;
+-                rectClear.layout = wgpuDeviceCreatePipelineLayout(device->device, &layoutDesc);
+-            }
 +        this->desc = desc;
 +        inputSlots.assign(desc.inputSlots, desc.inputSlots + desc.inputSlotsCount);
 +        inputElements.assign(desc.inputElements, desc.inputElements + desc.inputElementsCount);
@@ -3405,82 +3578,54 @@ index 7d9119e..388236a 100644
 +                    std::shared_ptr<WebGPURenderPipelineBuilds> waitingBuilds = waiting.first.lock();
 +                    if (waitingBuilds == nullptr) {
 +                        continue;
-                     }
--                }
--                else if (descriptor != nullptr) {
--                    entry.textureView = descriptor->view;
--                }
++                    }
  
--                if ((entry.buffer == nullptr) && (entry.sampler == nullptr) && (entry.textureView == nullptr)) {
--                    device->reportError("set " + std::to_string(groupIndex) + " binding " + std::to_string(layoutEntry.binding) + " has nothing bound; the draw is skipped");
--                    return nullptr;
+-            std::string key = std::to_string(colorIndex) + ":" + std::to_string(framebuffer->depthFormat) + ":" + std::to_string(framebuffer->sampleCount);
+-            for (WGPUTextureFormat format : framebuffer->colorFormats) {
+-                key += ":" + std::to_string(format);
 +                    WebGPUGraphicsPipeline *waitingPipeline = waitingBuilds->pipeline;
 +                    waitingBuilds->pending.erase(waiting.second);
 +                    if ((waitingPipeline != nullptr) && (waitingPipeline->pipelines.find(waiting.second) == waitingPipeline->pipelines.end())) {
 +                        waitingPipeline->build(waiting.second, true, false);
 +                    }
-                 }
--
--                entries.push_back(entry);
++                }
              }
 +        }
  
--            WGPUBindGroupDescriptor groupDesc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
--            groupDesc.layout = groupLayout;
--            groupDesc.entryCount = entries.size();
--            groupDesc.entries = entries.data();
--            if (cached.group != nullptr) {
--                wgpuBindGroupRelease(cached.group);
+-            auto it = rectClear.pipelines.find(key);
+-            if (it != rectClear.pipelines.end()) {
+-                return it->second;
 -            }
 +        if (result == nullptr) {
 +            return;
 +        }
  
--            cached.group = wgpuDeviceCreateBindGroup(device->device, &groupDesc);
--            cached.generation = generation;
--            cached.ringGeneration = device->pushRingGeneration;
--            return cached.group;
+-            const std::string fragmentEntry = "fs" + std::to_string(std::max(colorIndex, 0));
+-            std::vector<WGPUColorTargetState> targets(framebuffer->colorFormats.size());
+-            for (size_t i = 0; i < targets.size(); i++) {
+-                targets[i] = WGPU_COLOR_TARGET_STATE_INIT;
+-                targets[i].format = framebuffer->colorFormats[i];
+-                targets[i].writeMask = (int32_t(i) == colorIndex) ? WGPUColorWriteMask_All : WGPUColorWriteMask_None;
 +        // Gone, or built in place by a draw that couldn't wait.
 +        WebGPUGraphicsPipeline *pipeline = builds->pipeline;
 +        if ((pipeline == nullptr) || (pipeline->pipelines.find(layout) != pipeline->pipelines.end())) {
 +            wgpuRenderPipelineRelease(result);
 +            return;
-         }
- 
--        // Binds every group the pipeline uses; false skips the draw or dispatch.
--        template <typename SetBindGroup>
--        bool bindGroups(const WebGPUPipeline *pipeline, WebGPUBindPoint &bindPoint, SetBindGroup setBindGroup) {
--            for (uint32_t g = 0; g < pipeline->groupLayouts.size(); g++) {
--                const bool usesPush = (g == WebGPUPushConstantSet) && std::any_of(pipeline->groupEntries[g].begin(), pipeline->groupEntries[g].end(), [](const WGPUBindGroupLayoutEntry &entry) {
--                    return entry.buffer.hasDynamicOffset;
--                });
++        }
++
 +        pipeline->pipelines[layout] = result;
 +    }
- 
--                if (!bindPoint.groupsDirty && !(usesPush && bindPoint.pushDirty)) {
--                    continue;
--                }
++
 +    bool WebGPUGraphicsPipeline::isReady() {
 +        return !desc.buildInBackground || (!builds->waitingForLayout && builds->pending.empty());
 +    }
- 
--                WGPUBindGroup group = bindGroupFor(pipeline, bindPoint, g);
--                if (group == nullptr) {
--                    return false;
--                }
++
 +    WGPURenderPipeline WebGPUGraphicsPipeline::get(WGPUPipelineLayout layout) {
 +        auto it = pipelines.find(layout);
 +        if (it != pipelines.end()) {
 +            return it->second;
 +        }
- 
--                if (usesPush) {
--                    const uint32_t offset = pushOffsetFor(bindPoint);
--                    setBindGroup(g, group, 1, &offset);
--                }
--                else {
--                    setBindGroup(g, group, 0, nullptr);
--                }
++
 +        return build(layout, false);
 +    }
 +
@@ -3568,20 +3713,15 @@ index 7d9119e..388236a 100644
 +                depthStencil.stencilBack = { toWGPU(desc.stencilBackFace.compareFunction), toWGPU(desc.stencilBackFace.failOp), toWGPU(desc.stencilBackFace.depthFailOp), toWGPU(desc.stencilBackFace.passOp) };
 +                depthStencil.stencilReadMask = desc.stencilReadMask;
 +                depthStencil.stencilWriteMask = desc.stencilWriteMask;
-+            }
+             }
 +            else {
 +                depthStencil.stencilReadMask = 0;
 +                depthStencil.stencilWriteMask = 0;
-             }
- 
--            bindPoint.groupsDirty = false;
--            return true;
++            }
++
 +            pipelineDesc.depthStencil = &depthStencil;
-         }
- 
--        bool flushGraphics() {
--            if ((graphicsPipeline == nullptr) || !graphicsPipeline->valid || (framebuffer == nullptr)) {
--                return false;
++        }
++
 +        WGPUColorTargetState targets[RenderGraphicsPipelineDesc::MaxRenderTargets];
 +        WGPUBlendState blends[RenderGraphicsPipelineDesc::MaxRenderTargets];
 +        for (uint32_t i = 0; i < desc.renderTargetCount; i++) {
@@ -3594,7 +3734,7 @@ index 7d9119e..388236a 100644
 +                blends[i].color = { toWGPU(blendDesc.blendOp), toWGPU(blendDesc.srcBlend), toWGPU(blendDesc.dstBlend) };
 +                blends[i].alpha = { toWGPU(blendDesc.blendOpAlpha), toWGPU(blendDesc.srcBlendAlpha), toWGPU(blendDesc.dstBlendAlpha) };
 +                targets[i].blend = &blends[i];
-             }
++            }
 +        }
 +
 +        WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
@@ -3607,9 +3747,7 @@ index 7d9119e..388236a 100644
 +            fragment.targets = targets;
 +            pipelineDesc.fragment = &fragment;
 +        }
- 
--            if (renderPass == nullptr) {
--                beginRenderPass();
++
 +        if (async) {
 +            WGPUCreateRenderPipelineAsyncCallbackInfo callbackInfo = WGPU_CREATE_RENDER_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
 +            callbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -4544,46 +4682,28 @@ index 7d9119e..388236a 100644
 +            }
 +            else {
 +                wgpuComputePassEncoderSetBindGroup(computePass, groupIndex, bindGroup, offsetCount, offsets);
-             }
++            }
 +        };
- 
--            if (graphicsPipelineDirty) {
--                wgpuRenderPassEncoderSetPipeline(renderPass, graphicsPipeline->render);
--                wgpuRenderPassEncoderSetStencilReference(renderPass, graphicsPipeline->stencilReference);
--                graphicsPipelineDirty = false;
--                graphics.groupsDirty = true;
++
 +        // An unbound set still needs a group in its slot. Group 3 is bound with the push constants, if there are any.
 +        const uint32_t pushConstantsSize = state.layout->pushConstantsSize;
 +        for (uint32_t i = 0; i < state.layout->descriptorSetCount; i++) {
 +            if ((pushConstantsSize > 0) && (i == PushConstantsGroup)) {
 +                continue;
-             }
- 
--            const bool bound = bindGroups(graphicsPipeline, graphics, [&](uint32_t g, WGPUBindGroup group, size_t offsetCount, const uint32_t *offsets) {
--                wgpuRenderPassEncoderSetBindGroup(renderPass, g, group, offsetCount, offsets);
--            });
++            }
++
 +            WebGPUDescriptorSet *descriptorSet = state.descriptorSets[i];
 +            setBindGroup(i, (descriptorSet != nullptr) ? descriptorSet->bindGroup : device->emptyBindGroup, 0, nullptr);
 +        }
- 
--            if (!bound) {
--                return false;
--            }
++
 +        if (pushConstantsSize == 0) {
 +            return;
 +        }
- 
--            if (vertexBuffersDirty) {
--                for (uint32_t i = 0; i < 16; i++) {
--                    if (vertexBuffers[i].buffer != nullptr) {
--                        wgpuRenderPassEncoderSetVertexBuffer(renderPass, i, vertexBuffers[i].buffer->buffer, vertexBuffers[i].offset, (vertexBuffers[i].size > 0) ? vertexBuffers[i].size : WGPU_WHOLE_SIZE);
--                    }
--                }
++
 +        for (uint32_t i = state.layout->descriptorSetCount; i < PushConstantsGroup; i++) {
 +            setBindGroup(i, device->emptyBindGroup, 0, nullptr);
 +        }
- 
--                vertexBuffersDirty = false;
++
 +        // The binding's size is part of the bind group, so a chunk keeps one group per block size.
 +        const uint32_t bindingSize = uint32_t(alignUp(pushConstantsSize, 16));
 +        WebGPUDescriptorSet *sharedSet = (state.layout->descriptorSetCount > PushConstantsGroup) ? state.descriptorSets[PushConstantsGroup] : nullptr;
@@ -4600,18 +4720,11 @@ index 7d9119e..388236a 100644
 +                groupDesc.entryCount = 1;
 +                groupDesc.entries = &entry;
 +                chunkGroup = wgpuDeviceCreateBindGroup(device->device, &groupDesc);
-             }
- 
--            if (indexBufferDirty && (indexBuffer.buffer != nullptr)) {
--                wgpuRenderPassEncoderSetIndexBuffer(renderPass, indexBuffer.buffer->buffer, indexFormat, indexBuffer.offset, (indexBuffer.size > 0) ? indexBuffer.size : WGPU_WHOLE_SIZE);
--                indexBufferDirty = false;
--            }
++            }
++
 +            return (sharedSet != nullptr) ? sharedSet->getBindGroupWithPushConstants(chunk.buffer, chunk.id, bindingSize) : chunkGroup;
 +        };
- 
--            if (viewportDirty && viewportSet) {
--                wgpuRenderPassEncoderSetViewport(renderPass, viewport.x, viewport.y, viewport.width, viewport.height, viewport.minDepth, viewport.maxDepth);
--                viewportDirty = false;
++
 +        // A render pass that has the same bytes bound already, through the same group, binds nothing again: a renderer
 +        // that sets its push constants before every draw (RT64's raster draws) mostly sets the same block, and on a page
 +        // each slot is bytes for writeBuffer and each bind a setBindGroup on the page's thread.
@@ -4623,32 +4736,16 @@ index 7d9119e..388236a 100644
 +            {
 +                state.pushConstantsDirty = false;
 +                return;
-             }
++            }
 +        }
- 
--            if (scissorDirty) {
--                int32_t left = 0;
--                int32_t top = 0;
--                int32_t right = int32_t(framebuffer->width);
--                int32_t bottom = int32_t(framebuffer->height);
--                if (scissorSet) {
--                    left = std::clamp(scissor.left, 0, right);
--                    top = std::clamp(scissor.top, 0, bottom);
--                    right = std::clamp(scissor.right, left, right);
--                    bottom = std::clamp(scissor.bottom, top, bottom);
--                }
--
--                wgpuRenderPassEncoderSetScissorRect(renderPass, uint32_t(left), uint32_t(top), uint32_t(right - left), uint32_t(bottom - top));
--                scissorDirty = false;
--            }
++
 +        // Every other draw or dispatch gets its own copy of the block in the ring.
 +        const uint32_t slotSize = uint32_t(alignUp(pushConstantsSize, PushConstantsAlignment));
 +        assert(slotSize <= PushConstantsChunkSize);
 +        if ((pushConstantsChunkIndex < pushConstantsChunks.size()) && (pushConstantsChunks[pushConstantsChunkIndex].used + slotSize > PushConstantsChunkSize)) {
 +            pushConstantsChunkIndex++;
 +        }
- 
--            return true;
++
 +        if (pushConstantsChunkIndex >= pushConstantsChunks.size()) {
 +            PushConstantsChunk chunk;
 +            WGPUBufferDescriptor bufferDesc = WGPU_BUFFER_DESCRIPTOR_INIT;
@@ -4658,24 +4755,11 @@ index 7d9119e..388236a 100644
 +            chunk.id = ++device->pushConstantsChunkCount;
 +            chunk.data.resize(PushConstantsChunkSize, 0);
 +            pushConstantsChunks.emplace_back(std::move(chunk));
-         }
- 
--        WGPURenderPipeline rectClearPipeline(int32_t colorIndex) {
--            auto &rectClear = device->rectClear;
--            if (rectClear.module == nullptr) {
--                std::string wgsl =
--                    "struct Clear { color : vec4<f32>, depth : f32 }\n"
--                    "@group(0) @binding(0) var<uniform> clearValue : Clear;\n"
--                    "@vertex fn vs(@builtin(vertex_index) i : u32) -> @builtin(position) vec4<f32> {\n"
--                    "  let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));\n"
--                    "  return vec4<f32>(uv * 2.0 - 1.0, clearValue.depth, 1.0);\n"
--                    "}\n";
++        }
++
 +        PushConstantsChunk &chunk = pushConstantsChunks[pushConstantsChunkIndex];
 +        WGPUBindGroup bindGroup = chunkBindGroup(chunk);
- 
--                for (uint32_t i = 0; i < 8; i++) {
--                    wgsl += "@fragment fn fs" + std::to_string(i) + "() -> @location(" + std::to_string(i) + ") vec4<f32> { return clearValue.color; }\n";
--                }
++
 +        const uint32_t offset = chunk.used;
 +        memcpy(chunk.data.data() + offset, state.pushConstants.data(), pushConstantsSize);
 +        chunk.used += slotSize;
@@ -4686,73 +4770,40 @@ index 7d9119e..388236a 100644
 +            pass.pushConstantsOffset = offset;
 +            pass.pushConstantsSize = pushConstantsSize;
 +        }
- 
--                WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
--                source.code = toView(wgsl);
++
 +        state.pushConstantsDirty = false;
 +    }
- 
--                WGPUShaderModuleDescriptor moduleDesc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
--                moduleDesc.nextInChain = &source.chain;
--                rectClear.module = wgpuDeviceCreateShaderModule(device->device, &moduleDesc);
++
 +    void WebGPUCommandList::endRenderPass() {
 +        // Clears nothing was drawn after still need their pass.
 +        const bool clearsPending = std::any_of(pendingColorClears.begin(), pendingColorClears.end(), [](const auto &clear) { return clear.first; }) || pendingDepthClear || pendingStencilClear;
 +        if ((renderPass == nullptr) && clearsPending && (framebuffer != nullptr) && (encoder != nullptr)) {
 +            beginRenderPass();
 +        }
- 
--                WGPUBindGroupLayoutEntry entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
--                entry.binding = 0;
--                entry.visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
--                entry.buffer.type = WGPUBufferBindingType_Uniform;
--                entry.buffer.hasDynamicOffset = true;
++
 +        if (renderPass != nullptr) {
 +            wgpuRenderPassEncoderEnd(renderPass);
 +            wgpuRenderPassEncoderRelease(renderPass);
 +            renderPass = nullptr;
 +        }
- 
--                WGPUBindGroupLayoutDescriptor groupDesc = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
--                groupDesc.entryCount = 1;
--                groupDesc.entries = &entry;
--                rectClear.groupLayout = wgpuDeviceCreateBindGroupLayout(device->device, &groupDesc);
++
 +        resetPassState();
 +    }
- 
--                WGPUPipelineLayoutDescriptor layoutDesc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
--                layoutDesc.bindGroupLayoutCount = 1;
--                layoutDesc.bindGroupLayouts = &rectClear.groupLayout;
--                rectClear.layout = wgpuDeviceCreatePipelineLayout(device->device, &layoutDesc);
++
 +    void WebGPUCommandList::resetPassState() {
 +        for (WGPUBindGroup &group : pass.bindGroups) {
 +            if (group != nullptr) {
 +                wgpuBindGroupRelease(group);
-             }
++            }
 +        }
- 
--            std::string key = std::to_string(colorIndex) + ":" + std::to_string(framebuffer->depthFormat) + ":" + std::to_string(framebuffer->sampleCount);
--            for (WGPUTextureFormat format : framebuffer->colorFormats) {
--                key += ":" + std::to_string(format);
--            }
++
 +        if (pass.pipeline != nullptr) {
 +            wgpuRenderPipelineRelease(pass.pipeline);
 +        }
- 
--            auto it = rectClear.pipelines.find(key);
--            if (it != rectClear.pipelines.end()) {
--                return it->second;
--            }
++
 +        pass = PassState();
 +    }
- 
--            const std::string fragmentEntry = "fs" + std::to_string(std::max(colorIndex, 0));
--            std::vector<WGPUColorTargetState> targets(framebuffer->colorFormats.size());
--            for (size_t i = 0; i < targets.size(); i++) {
--                targets[i] = WGPU_COLOR_TARGET_STATE_INIT;
--                targets[i].format = framebuffer->colorFormats[i];
--                targets[i].writeMask = (int32_t(i) == colorIndex) ? WGPUColorWriteMask_All : WGPUColorWriteMask_None;
--            }
++
 +    bool WebGPUCommandList::beginRenderPass() {
 +        if (renderPass != nullptr) {
 +            return true;
@@ -4895,17 +4946,17 @@ index 7d9119e..388236a 100644
 +        renderStateDirty = true;
 +        return true;
 +    }
-+
-+    bool WebGPUCommandList::prepareDraw(bool drawsNothing) {
-+        if (!beginRenderPass()) {
-+            return false;
-+        }
  
 -            beginComputePass();
 -            if (computePipelineDirty) {
 -                wgpuComputePassEncoderSetPipeline(computePass, computePipeline->compute);
 -                computePipelineDirty = false;
 -                compute.groupsDirty = true;
++    bool WebGPUCommandList::prepareDraw(bool drawsNothing) {
++        if (!beginRenderPass()) {
++            return false;
++        }
++
 +        // A draw of nothing records nothing, but resolves the bindings as a draw would, which starts the pipelines waiting
 +        // for that layout (WebGPUGraphicsPipeline) in the background, the bound one included: a renderer draws nothing with
 +        // the sets it draws with to have its pipelines built before its first draw needs them. Where the device builds
@@ -4925,6 +4976,13 @@ index 7d9119e..388236a 100644
 -                wgpuComputePassEncoderSetBindGroup(computePass, g, group, offsetCount, offsets);
 -            });
 +            return false;
++        }
++
++        setPassPipeline(const_cast<WebGPUGraphicsPipeline *>(graphicsPipeline)->get(layout));
++        if (graphicsPipeline->desc.stencilEnabled && (!pass.stencilReferenceSet || (pass.stencilReference != graphicsPipeline->desc.stencilReference))) {
++            wgpuRenderPassEncoderSetStencilReference(renderPass, graphicsPipeline->desc.stencilReference);
++            pass.stencilReference = graphicsPipeline->desc.stencilReference;
++            pass.stencilReferenceSet = true;
          }
 -    };
  
@@ -4932,13 +4990,6 @@ index 7d9119e..388236a 100644
 -        static_cast<WebGPUCommandList *>(commandList)->commands.emplace_back([job = std::move(job)](WebGPUContext &ctx) {
 -            if (ctx.framebuffer == nullptr) {
 -                return;
-+        setPassPipeline(const_cast<WebGPUGraphicsPipeline *>(graphicsPipeline)->get(layout));
-+        if (graphicsPipeline->desc.stencilEnabled && (!pass.stencilReferenceSet || (pass.stencilReference != graphicsPipeline->desc.stencilReference))) {
-+            wgpuRenderPassEncoderSetStencilReference(renderPass, graphicsPipeline->desc.stencilReference);
-+            pass.stencilReference = graphicsPipeline->desc.stencilReference;
-+            pass.stencilReferenceSet = true;
-+        }
-+
 +        bindGroups(graphics, renderPass, nullptr);
 +
 +        if (renderStateDirty) {
@@ -5099,10 +5150,7 @@ index 7d9119e..388236a 100644
 -        const WebGPUPipelineLayout *layout = compute ? computeLayout : graphicsLayout;
 -        assert(layout != nullptr);
 -        assert(rangeIndex < layout->pushConstantRanges.size());
-+    void WebGPUCommandList::setPushConstants(BindState &state, uint32_t rangeIndex, const void *data, uint32_t offset, uint32_t size) {
-+        assert(state.layout != nullptr);
-+        assert(rangeIndex < state.layout->pushConstantRanges.size());
- 
+-
 -        const RenderPushConstantRange &range = layout->pushConstantRanges[rangeIndex];
 -        const uint32_t dstOffset = range.offset + offset;
 -        const uint32_t byteCount = (size > 0) ? size : range.size;
@@ -5110,7 +5158,10 @@ index 7d9119e..388236a 100644
 -            device->reportError("push constants past " + std::to_string(WebGPUPushConstantStride) + " bytes are dropped");
 -            return;
 -        }
--
++    void WebGPUCommandList::setPushConstants(BindState &state, uint32_t rangeIndex, const void *data, uint32_t offset, uint32_t size) {
++        assert(state.layout != nullptr);
++        assert(rangeIndex < state.layout->pushConstantRanges.size());
+ 
 -        std::vector<uint8_t> bytes(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + byteCount);
 -        commands.emplace_back([=, bytes = std::move(bytes)](WebGPUContext &ctx) {
 -            WebGPUBindPoint &bindPoint = compute ? ctx.compute : ctx.graphics;
@@ -5287,7 +5338,7 @@ index 7d9119e..388236a 100644
      }
  
      static bool coversFramebuffer(const WebGPUFramebuffer *framebuffer, const RenderRect *clearRects, uint32_t clearRectsCount) {
-@@ -2061,581 +3152,334 @@ namespace plume {
+@@ -2090,641 +3152,334 @@ namespace plume {
              return true;
          }
  
@@ -5369,11 +5420,7 @@ index 7d9119e..388236a 100644
 -                dstOffset -= lead;
 -                copySize = (copySize + lead + 3) & ~uint64_t(3);
 -                copySize = std::min({ copySize, src->allocatedSize - srcOffset, dst->allocatedSize - dstOffset });
-+        for (uint32_t i = 0; i < clearRectsCount; i++) {
-+            const RenderRect &rect = clearRects[i];
-+            if ((rect.left <= 0) && (rect.top <= 0) && (rect.right >= int32_t(framebuffer->width)) && (rect.bottom >= int32_t(framebuffer->height))) {
-+                return true;
-             }
+-            }
 -
 -            wgpuCommandEncoderCopyBufferToBuffer(ctx.encoder, src->buffer, srcOffset, dst->buffer, dstOffset, copySize);
 -        });
@@ -5454,7 +5501,11 @@ index 7d9119e..388236a 100644
 -                const uint32_t layers = (src->desc.dimension == RenderTextureDimension::TEXTURE_3D) ? std::max(src->desc.depth >> mip, 1U) : std::max<uint32_t>(src->desc.arraySize, 1);
 -                const WGPUExtent3D size = { std::max(src->desc.width >> mip, 1U), (src->desc.dimension == RenderTextureDimension::TEXTURE_1D) ? 1 : std::max(src->desc.height >> mip, 1U), layers };
 -                wgpuCommandEncoderCopyTextureToTexture(ctx.encoder, &srcInfo, &dstInfo, &size);
--            }
++        for (uint32_t i = 0; i < clearRectsCount; i++) {
++            const RenderRect &rect = clearRects[i];
++            if ((rect.left <= 0) && (rect.top <= 0) && (rect.right >= int32_t(framebuffer->width)) && (rect.bottom >= int32_t(framebuffer->height))) {
++                return true;
+             }
 -        });
 -    }
 -
@@ -5489,15 +5540,110 @@ index 7d9119e..388236a 100644
 -    void WebGPUCommandList::resolveTextureRegion(const RenderTexture *dstTexture, uint32_t dstX, uint32_t dstY, const RenderTexture *srcTexture, const RenderRect *srcRect, RenderResolveMode resolveMode) {
 -        if ((dstX != 0) || (dstY != 0) || (srcRect != nullptr)) {
 -            device->reportError("region resolves are not supported; resolving the whole texture");
--        }
--
+         }
+ 
 -        resolveTexture(dstTexture, srcTexture);
--    }
--
++        return false;
+     }
+ 
 -    void WebGPUCommandList::buildBottomLevelAS(const RenderAccelerationStructure *dstAccelerationStructure, RenderBufferReference scratchBuffer, const RenderBottomLevelASBuildInfo &buildInfo) {
--    }
--
+-        const auto *dst = static_cast<const WebGPUAccelerationStructure *>(dstAccelerationStructure);
+-        if ((dst == nullptr) || (buildInfo.buildData.size() != sizeof(WebGPUBlasBuildData))) {
++    // A clear of rectangles draws a triangle over the target, clipped to each rectangle by the scissor, with the
++    // device's clear pipeline for this framebuffer: the color is the blend constant and the depth both ends of the
++    // viewport. The caller's pipeline, viewport and scissor are set again on its next draw; its bind groups stay bound,
++    // since the clear pipeline's layout has none.
++    void WebGPUCommandList::clearRects(int32_t colorAttachment, const RenderColor &color, bool clearDepth, bool clearStencil, float depthValue, uint32_t stencilValue, const RenderRect *rects, uint32_t rectCount) {
++        WGPURenderPipeline clearPipeline = device->getClearPipeline(framebuffer, colorAttachment, clearDepth, clearStencil);
++        if ((clearPipeline == nullptr) || !beginRenderPass()) {
+             return;
+         }
+ 
+-        if (buildInfo.accelerationStructureSize > dst->size) {
+-            device->reportError("a BLAS build needs " + std::to_string(buildInfo.accelerationStructureSize) + " bytes; its structure has " + std::to_string(dst->size));
+-            return;
++        const WGPUColor blendConstant = { color.r, color.g, color.b, color.a };
++        setPassPipeline(clearPipeline);
++        wgpuRenderPassEncoderSetBlendConstant(renderPass, &blendConstant);
++        wgpuRenderPassEncoderSetStencilReference(renderPass, stencilValue);
++        wgpuRenderPassEncoderSetViewport(renderPass, 0.0f, 0.0f, float(framebuffer->width), float(framebuffer->height), depthValue, depthValue);
++        pass.blendConstantSet = false;
++        pass.stencilReference = stencilValue;
++        pass.stencilReferenceSet = true;
++        pass.viewportSet = false;
++        pass.scissorSet = false;
++        for (uint32_t i = 0; i < rectCount; i++) {
++            const int32_t left = std::clamp<int32_t>(rects[i].left, 0, framebuffer->width);
++            const int32_t top = std::clamp<int32_t>(rects[i].top, 0, framebuffer->height);
++            const int32_t right = std::clamp<int32_t>(rects[i].right, left, framebuffer->width);
++            const int32_t bottom = std::clamp<int32_t>(rects[i].bottom, top, framebuffer->height);
++            if ((right > left) && (bottom > top)) {
++                wgpuRenderPassEncoderSetScissorRect(renderPass, left, top, right - left, bottom - top);
++                wgpuRenderPassEncoderDraw(renderPass, 3, 1, 0, 0);
++            }
+         }
+ 
+-        WebGPUBlasBuildData data;
+-        memcpy(&data, buildInfo.buildData.data(), sizeof(data));
+-        const WebGPUBuffer *scratch = static_cast<const WebGPUBuffer *>(scratchBuffer.ref);
+-        const uint64_t dstOffset = dst->offset;
+-        const uint64_t scratchOffset = scratchBuffer.offset;
+-        commands.emplace_back([=](WebGPUContext &ctx) {
+-            ctx.endPasses();
+-            webgpuEncodeBlasBuild(ctx.device, ctx.encoder, data, dstOffset, scratch, scratchOffset);
+-        });
++        renderStateDirty = true;
+     }
+ 
+-    // The instance table from buildData (absolute BLAS offsets) with each offset made relative to this TLAS, copied in through a staging
+-    // buffer so the write lands in command order. instancesBuffer goes unused: the same bytes are in buildData.
 -    void WebGPUCommandList::buildTopLevelAS(const RenderAccelerationStructure *dstAccelerationStructure, RenderBufferReference scratchBuffer, RenderBufferReference instancesBuffer, const RenderTopLevelASBuildInfo &buildInfo) {
+-        const auto *dst = static_cast<const WebGPUAccelerationStructure *>(dstAccelerationStructure);
+-        if ((dst == nullptr) || (buildInfo.buildData.size() < sizeof(webgpu_as::TlasHeader))) {
+-            return;
+-        }
++    // A clear of a whole target becomes the load op of the next render pass, so a pass already open is ended first.
++    void WebGPUCommandList::clearColor(uint32_t attachmentIndex, RenderColor colorValue, const RenderRect *clearRects, uint32_t clearRectsCount) {
++        assert(framebuffer != nullptr);
+ 
+-        if (buildInfo.buildData.size() > dst->size) {
+-            device->reportError("a TLAS build needs " + std::to_string(buildInfo.buildData.size()) + " bytes; its structure has " + std::to_string(dst->size));
++        if (!coversFramebuffer(framebuffer, clearRects, clearRectsCount)) {
++            this->clearRects(int32_t(attachmentIndex), colorValue, false, false, 0.0f, 0, clearRects, clearRectsCount);
+             return;
+         }
+ 
+-        std::vector<uint8_t> table = buildInfo.buildData;
+-        for (uint32_t i = 0; i < buildInfo.instanceCount; i++) {
+-            webgpu_as::Instance inst;
+-            uint8_t *at = table.data() + sizeof(webgpu_as::TlasHeader) + size_t(i) * sizeof(webgpu_as::Instance);
+-            memcpy(&inst, at, sizeof(inst));
+-            if (inst.blasOffset < dst->offset) {
+-                inst.mask = 0;
+-                inst.blasOffset = 0;
+-            }
+-            else {
+-                inst.blasOffset = uint32_t(inst.blasOffset - dst->offset);
+-            }
+-
+-            memcpy(at, &inst, sizeof(inst));
++        if (renderPass != nullptr) {
++            endRenderPass();
+         }
+-
+-        const uint64_t dstOffset = dst->offset;
+-        commands.emplace_back([table = std::move(table), dstOffset](WebGPUContext &ctx) {
+-            ctx.endPasses();
+-            WGPUBufferDescriptor stagingDesc = WGPU_BUFFER_DESCRIPTOR_INIT;
+-            stagingDesc.size = webgpu_as::alignUp(table.size(), 4);
+-            stagingDesc.usage = WGPUBufferUsage_CopySrc;
+-            stagingDesc.mappedAtCreation = true;
+-            WGPUBuffer staging = wgpuDeviceCreateBuffer(ctx.device->device, &stagingDesc);
+-            memcpy(wgpuBufferGetMappedRange(staging, 0, stagingDesc.size), table.data(), table.size());
+-            wgpuBufferUnmap(staging);
+-            wgpuCommandEncoderCopyBufferToBuffer(ctx.encoder, staging, 0, ctx.device->asHeap->buffer, dstOffset, stagingDesc.size);
+-            wgpuBufferRelease(staging);
+-        });
 -    }
 -
 -    void WebGPUCommandList::discardTexture(const RenderTexture *texture) {
@@ -5523,10 +5669,12 @@ index 7d9119e..388236a 100644
 -        auto swapChain = std::make_unique<WebGPUSwapChain>(device, desc);
 -        if (swapChain->surface == nullptr) {
 -            return nullptr;
++        if (pendingColorClears.size() <= attachmentIndex) {
++            pendingColorClears.resize(attachmentIndex + 1, { false, RenderColor() });
          }
  
 -        return swapChain;
-+        return false;
++        pendingColorClears[attachmentIndex] = { true, colorValue };
      }
  
 -    // WebGPUSwapChain
@@ -5551,16 +5699,13 @@ index 7d9119e..388236a 100644
 -            surfaceDesc.nextInChain = &canvasSource.chain;
 -            surface = wgpuInstanceCreateSurface(device->renderInterface->instance, &surfaceDesc);
 -        });
--
++    void WebGPUCommandList::clearDepthStencil(bool clearDepth, bool clearStencil, float depthValue, uint32_t stencilValue, const RenderRect *clearRects, uint32_t clearRectsCount) {
++        assert(framebuffer != nullptr);
+ 
 -        if (surface == nullptr) {
 -            device->reportError("no WebGPU surface for the page's canvas");
-+    // A clear of rectangles draws a triangle over the target, clipped to each rectangle by the scissor, with the
-+    // device's clear pipeline for this framebuffer: the color is the blend constant and the depth both ends of the
-+    // viewport. The caller's pipeline, viewport and scissor are set again on its next draw; its bind groups stay bound,
-+    // since the clear pipeline's layout has none.
-+    void WebGPUCommandList::clearRects(int32_t colorAttachment, const RenderColor &color, bool clearDepth, bool clearStencil, float depthValue, uint32_t stencilValue, const RenderRect *rects, uint32_t rectCount) {
-+        WGPURenderPipeline clearPipeline = device->getClearPipeline(framebuffer, colorAttachment, clearDepth, clearStencil);
-+        if ((clearPipeline == nullptr) || !beginRenderPass()) {
++        if (!coversFramebuffer(framebuffer, clearRects, clearRectsCount)) {
++            this->clearRects(-1, RenderColor(), clearDepth, clearStencil, depthValue, stencilValue, clearRects, clearRectsCount);
              return;
          }
  
@@ -5573,25 +5718,7 @@ index 7d9119e..388236a 100644
 -            if (surface != nullptr) {
 -                wgpuSurfaceUnconfigure(surface);
 -                wgpuSurfaceRelease(surface);
-+        const WGPUColor blendConstant = { color.r, color.g, color.b, color.a };
-+        setPassPipeline(clearPipeline);
-+        wgpuRenderPassEncoderSetBlendConstant(renderPass, &blendConstant);
-+        wgpuRenderPassEncoderSetStencilReference(renderPass, stencilValue);
-+        wgpuRenderPassEncoderSetViewport(renderPass, 0.0f, 0.0f, float(framebuffer->width), float(framebuffer->height), depthValue, depthValue);
-+        pass.blendConstantSet = false;
-+        pass.stencilReference = stencilValue;
-+        pass.stencilReferenceSet = true;
-+        pass.viewportSet = false;
-+        pass.scissorSet = false;
-+        for (uint32_t i = 0; i < rectCount; i++) {
-+            const int32_t left = std::clamp<int32_t>(rects[i].left, 0, framebuffer->width);
-+            const int32_t top = std::clamp<int32_t>(rects[i].top, 0, framebuffer->height);
-+            const int32_t right = std::clamp<int32_t>(rects[i].right, left, framebuffer->width);
-+            const int32_t bottom = std::clamp<int32_t>(rects[i].bottom, top, framebuffer->height);
-+            if ((right > left) && (bottom > top)) {
-+                wgpuRenderPassEncoderSetScissorRect(renderPass, left, top, right - left, bottom - top);
-+                wgpuRenderPassEncoderDraw(renderPass, 3, 1, 0, 0);
-             }
+-            }
 -        });
 -    }
 -
@@ -5609,8 +5736,10 @@ index 7d9119e..388236a 100644
 -    bool WebGPUSwapChain::present(uint32_t textureIndex, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount) {
 -        if ((textureIndex >= textures.size()) || isEmpty()) {
 -            return false;
++        if (renderPass != nullptr) {
++            endRenderPass();
          }
- 
+-
 -        // Like a vsync'd present, wait for the browser's next animation frame: it paces the render threads, which would otherwise flood the
 -        // main thread with work and keep the page from ever drawing.
 -        // A hidden page gets no animation frames and its timers run about once a second, so it doesn't wait (the game keeps its own pace, a co-op partner keeps up).
@@ -5638,36 +5767,25 @@ index 7d9119e..388236a 100644
 -                    if (--w->pending == 0) {
 -                        delete w;
 -                    }
-+        renderStateDirty = true;
-+    }
- 
+-
 -                    return EM_FALSE;
 -                }, wait);
-+    // A clear of a whole target becomes the load op of the next render pass, so a pass already open is ended first.
-+    void WebGPUCommandList::clearColor(uint32_t attachmentIndex, RenderColor colorValue, const RenderRect *clearRects, uint32_t clearRectsCount) {
-+        assert(framebuffer != nullptr);
- 
+-
 -                emscripten_set_timeout([](void *userData) {
 -                    Wait *w = static_cast<Wait *>(userData);
 -                    if (!w->finished) {
 -                        w->finished = true;
 -                        w->done();
 -                    }
-+        if (!coversFramebuffer(framebuffer, clearRects, clearRectsCount)) {
-+            this->clearRects(int32_t(attachmentIndex), colorValue, false, false, 0.0f, 0, clearRects, clearRectsCount);
-+            return;
-+        }
- 
+-
 -                    if (--w->pending == 0) {
 -                        delete w;
 -                    }
 -                }, 100, wait);
 -            });
-+        if (renderPass != nullptr) {
-+            endRenderPass();
-+        }
-+        if (pendingColorClears.size() <= attachmentIndex) {
-+            pendingColorClears.resize(attachmentIndex + 1, { false, RenderColor() });
++        if (clearDepth) {
++            pendingDepthClear = true;
++            pendingDepthValue = depthValue;
          }
  
 -        bool presented = false;
@@ -5679,24 +5797,21 @@ index 7d9119e..388236a 100644
 -                device->reportError("the canvas has no texture to present to");
 -                return;
 -            }
-+        pendingColorClears[attachmentIndex] = { true, colorValue };
-+    }
- 
+-
 -            WGPUTexelCopyTextureInfo src = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
 -            WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
 -            src.texture = source->texture;
 -            dst.texture = surfaceTexture.texture;
-+    void WebGPUCommandList::clearDepthStencil(bool clearDepth, bool clearStencil, float depthValue, uint32_t stencilValue, const RenderRect *clearRects, uint32_t clearRectsCount) {
-+        assert(framebuffer != nullptr);
- 
+-
 -            const WGPUExtent3D size = { std::min(width, wgpuTextureGetWidth(surfaceTexture.texture)), std::min(height, wgpuTextureGetHeight(surfaceTexture.texture)), 1 };
 -            WGPUCommandEncoderDescriptor encoderDesc = WGPU_COMMAND_ENCODER_DESCRIPTOR_INIT;
 -            WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device->device, &encoderDesc);
 -            wgpuCommandEncoderCopyTextureToTexture(encoder, &src, &dst, &size);
-+        if (!coversFramebuffer(framebuffer, clearRects, clearRectsCount)) {
-+            this->clearRects(-1, RenderColor(), clearDepth, clearStencil, depthValue, stencilValue, clearRects, clearRectsCount);
-+            return;
++        if (clearStencil) {
++            pendingStencilClear = true;
++            pendingStencilValue = stencilValue;
 +        }
++    }
  
 -            WGPUCommandBufferDescriptor commandBufferDesc = WGPU_COMMAND_BUFFER_DESCRIPTOR_INIT;
 -            WGPUCommandBuffer commandBuffer = wgpuCommandEncoderFinish(encoder, &commandBufferDesc);
@@ -5706,27 +5821,12 @@ index 7d9119e..388236a 100644
 -            wgpuTextureRelease(surfaceTexture.texture);
 -            presented = true;
 -        });
-+        if (renderPass != nullptr) {
-+            endRenderPass();
-+        }
-+        if (clearDepth) {
-+            pendingDepthClear = true;
-+            pendingDepthValue = depthValue;
-+        }
- 
--        return presented;
-+        if (clearStencil) {
-+            pendingStencilClear = true;
-+            pendingStencilValue = stencilValue;
-+        }
-     }
- 
--    void WebGPUSwapChain::wait() {
 +    void WebGPUCommandList::copyBufferRegion(RenderBufferReference dstBuffer, RenderBufferReference srcBuffer, uint64_t size) {
 +        endRenderPass();
 +        const WebGPUBuffer *dst = static_cast<const WebGPUBuffer *>(dstBuffer.ref);
 +        const WebGPUBuffer *src = static_cast<const WebGPUBuffer *>(srcBuffer.ref);
-+
+ 
+-        return presented;
 +        // Widened to whole words (see the header). Buffers are made a whole number of words long.
 +        const uint64_t before = std::min(srcBuffer.offset & 3, dstBuffer.offset & 3);
 +        const uint64_t srcOffset = srcBuffer.offset - before;
@@ -5738,19 +5838,24 @@ index 7d9119e..388236a 100644
 +        copiedInto(dst);
      }
  
+-    void WebGPUSwapChain::wait() {
++    // Remembers a READBACK buffer this list copies into, to be mapped once the list is submitted.
++    void WebGPUCommandList::copiedInto(const RenderBuffer *buffer) {
++        WebGPUBuffer *webgpuBuffer = const_cast<WebGPUBuffer *>(static_cast<const WebGPUBuffer *>(buffer));
++        if ((webgpuBuffer->readback != nullptr) && (std::find(readbackDestinations.begin(), readbackDestinations.end(), webgpuBuffer) == readbackDestinations.end())) {
++            readbackDestinations.emplace_back(webgpuBuffer);
++        }
+     }
+ 
 -    bool WebGPUSwapChain::resize() {
 -        uint32_t canvasWidth = 0;
 -        uint32_t canvasHeight = 0;
 -        canvasSize(canvasWidth, canvasHeight);
 -        if ((canvasWidth == width) && (canvasHeight == height) && !textures.empty()) {
 -            return true;
-+    // Remembers a READBACK buffer this list copies into, to be mapped once the list is submitted.
-+    void WebGPUCommandList::copiedInto(const RenderBuffer *buffer) {
-+        WebGPUBuffer *webgpuBuffer = const_cast<WebGPUBuffer *>(static_cast<const WebGPUBuffer *>(buffer));
-+        if ((webgpuBuffer->readback != nullptr) && (std::find(readbackDestinations.begin(), readbackDestinations.end(), webgpuBuffer) == readbackDestinations.end())) {
-+            readbackDestinations.emplace_back(webgpuBuffer);
-         }
-+    }
+-        }
++    void WebGPUCommandList::copyTextureRegion(const RenderTextureCopyLocation &dstLocation, const RenderTextureCopyLocation &srcLocation, uint32_t dstX, uint32_t dstY, uint32_t dstZ, const RenderBox *srcBox) {
++        endRenderPass();
  
 -        width = canvasWidth;
 -        height = canvasHeight;
@@ -5758,8 +5863,16 @@ index 7d9119e..388236a 100644
 -        if (isEmpty()) {
 -            return false;
 -        }
-+    void WebGPUCommandList::copyTextureRegion(const RenderTextureCopyLocation &dstLocation, const RenderTextureCopyLocation &srcLocation, uint32_t dstX, uint32_t dstY, uint32_t dstZ, const RenderBox *srcBox) {
-+        endRenderPass();
++        // A depth and stencil texture copies to or from a buffer one aspect at a time, and to another texture whole.
++        auto textureInfo = [](const RenderTextureCopyLocation &location, uint32_t x, uint32_t y, uint32_t z, bool withBuffer) {
++            const WebGPUTexture *texture = static_cast<const WebGPUTexture *>(location.texture);
++            WGPUTexelCopyTextureInfo info = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++            info.texture = texture->texture;
++            info.mipLevel = location.subresource.mipLevel;
++            info.origin = { x, y, (texture->desc.dimension == RenderTextureDimension::TEXTURE_3D) ? z : location.subresource.arrayIndex + z };
++            if (withBuffer && RenderFormatIsDepth(texture->desc.format) && RenderFormatIsStencil(texture->desc.format)) {
++                info.aspect = WGPUTextureAspect_DepthOnly;
++            }
  
 -        webgpuRunOnMain([&]() {
 -            WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
@@ -5772,23 +5885,12 @@ index 7d9119e..388236a 100644
 -            config.presentMode = WGPUPresentMode_Fifo;
 -            wgpuSurfaceConfigure(surface, &config);
 -        });
-+        // A depth and stencil texture copies to or from a buffer one aspect at a time, and to another texture whole.
-+        auto textureInfo = [](const RenderTextureCopyLocation &location, uint32_t x, uint32_t y, uint32_t z, bool withBuffer) {
-+            const WebGPUTexture *texture = static_cast<const WebGPUTexture *>(location.texture);
-+            WGPUTexelCopyTextureInfo info = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
-+            info.texture = texture->texture;
-+            info.mipLevel = location.subresource.mipLevel;
-+            info.origin = { x, y, (texture->desc.dimension == RenderTextureDimension::TEXTURE_3D) ? z : location.subresource.arrayIndex + z };
-+            if (withBuffer && RenderFormatIsDepth(texture->desc.format) && RenderFormatIsStencil(texture->desc.format)) {
-+                info.aspect = WGPUTextureAspect_DepthOnly;
-+            }
++            return info;
++        };
  
 -        const uint32_t textureCount = std::max<uint32_t>(desc.textureCount, 1);
 -        for (uint32_t i = 0; i < textureCount; i++) {
 -            textures.push_back(device->createTexture(RenderTextureDesc::ColorTarget(width, height, desc.format)));
-+            return info;
-+        };
-+
 +        auto bufferInfo = [](const RenderTextureCopyLocation &location) {
 +            const WebGPUBuffer *buffer = static_cast<const WebGPUBuffer *>(location.buffer);
 +            uint32_t bytesPerRow, rows;
@@ -6122,7 +6224,7 @@ index 7d9119e..388236a 100644
      }
  
      // WebGPUQueryPool
-@@ -2644,8 +3488,9 @@ namespace plume {
+@@ -2733,8 +3488,9 @@ namespace plume {
          results.resize(queryCount, 0);
      }
  
@@ -6134,7 +6236,7 @@ index 7d9119e..388236a 100644
  
      const uint64_t *WebGPUQueryPool::getResults() const {
          return results.data();
-@@ -2657,262 +3502,270 @@ namespace plume {
+@@ -2746,266 +3502,270 @@ namespace plume {
  
      // WebGPUDevice
  
@@ -6176,7 +6278,7 @@ index 7d9119e..388236a 100644
 -                }
 -
 -                std::vector<WGPUFeatureName> features;
--                const WGPUFeatureName optionalFeatures[] = { WGPUFeatureName_DualSourceBlending, WGPUFeatureName_Float32Filterable, WGPUFeatureName_DepthClipControl };
+-                const WGPUFeatureName optionalFeatures[] = { WGPUFeatureName_DualSourceBlending, WGPUFeatureName_Float32Filterable, WGPUFeatureName_DepthClipControl, WGPUFeatureName_TextureFormatsTier1 };
 -                for (WGPUFeatureName feature : optionalFeatures) {
 -                    if (wgpuAdapterHasFeature(adapter, feature)) {
 -                        features.push_back(feature);
@@ -6185,6 +6287,7 @@ index 7d9119e..388236a 100644
 -
 -                self->dualSourceBlending = wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending);
 -                self->depthClipControl = wgpuAdapterHasFeature(adapter, WGPUFeatureName_DepthClipControl);
+-                self->textureFormatsTier1 = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TextureFormatsTier1);
 -
 -                WGPUDeviceDescriptor deviceDesc = WGPU_DEVICE_DESCRIPTOR_INIT;
 -                deviceDesc.requiredFeatureCount = features.size();
@@ -6247,7 +6350,10 @@ index 7d9119e..388236a 100644
 -        capabilities.computeShaders = true;
 -        capabilities.geometryShader = false;
 -        capabilities.raytracing = false;
--        capabilities.rayQuery = false;
+-        // Software ray queries (plume_webgpu_as.h): the traced passes bind 15 storage buffers per stage and render to rgba16unorm. Never on a phone.
+-        // Either signal counts; an iPad reports a Mac user agent with touch points.
+-        phone = MAIN_THREAD_EM_ASM_INT({ const ua = navigator.userAgent; return ((navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|Mobile/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) ? 1 : 0; }) != 0;
+-        capabilities.rayQuery = (limits.maxStorageBuffersPerShaderStage >= 15) && textureFormatsTier1 && !phone;
 -        capabilities.descriptorIndexing = false;
 -        capabilities.maxTexturesPerStage = limits.maxSampledTexturesPerShaderStage;
 -        capabilities.maxStorageBuffersPerStage = limits.maxStorageBuffersPerShaderStage;
@@ -6282,8 +6388,12 @@ index 7d9119e..388236a 100644
 -        releaseOnMain([&]() {
 -            for (auto &entry : setlessGroups) {
 -                wgpuBindGroupRelease(entry.second.group);
--            }
--
++        for (auto &it : clearPipelines) {
++            if (it.second != nullptr) {
++                wgpuRenderPipelineRelease(it.second);
+             }
++        }
+ 
 -            for (auto &entry : modules) {
 -                if (entry.second.module != nullptr) {
 -                    wgpuShaderModuleRelease(entry.second.module);
@@ -6306,14 +6416,10 @@ index 7d9119e..388236a 100644
 -
 -            if (adapter != nullptr) {
 -                wgpuAdapterRelease(adapter);
-+        for (auto &it : clearPipelines) {
-+            if (it.second != nullptr) {
-+                wgpuRenderPipelineRelease(it.second);
-             }
+-            }
 -        });
 -    }
-+        }
- 
+-
 -    std::string WebGPUDevice::takeErrors() {
 -        std::lock_guard<std::mutex> lock(errorMutex);
 -        std::string taken;
@@ -6346,7 +6452,7 @@ index 7d9119e..388236a 100644
 -    void WebGPUDevice::markDirty(WebGPUBuffer *buffer, uint64_t begin, uint64_t end) {
 -        // writeBuffer takes 4-byte-aligned ranges; the shadow holds the bytes around the written ones too.
 -        begin &= ~uint64_t(3);
--        end = std::min((end + 3) & ~uint64_t(3), buffer->allocatedSize);
+-        end = std::min((end + 3) & ~uint64_t(3), uint64_t(buffer->shadow.size()));
 -        if (end <= begin) {
 -            return;
 +        for (auto &it : bindGroupLayouts) {
@@ -6618,7 +6724,7 @@ index 7d9119e..388236a 100644
      }
  
      std::unique_ptr<RenderDescriptorSet> WebGPUDevice::createDescriptorSet(const RenderDescriptorSetDesc &desc) {
-@@ -2920,12 +3773,7 @@ namespace plume {
+@@ -3013,12 +3773,7 @@ namespace plume {
      }
  
      std::unique_ptr<RenderShader> WebGPUDevice::createShader(const void *data, uint64_t size, const char *entryPointName, RenderShaderFormat format) {
@@ -6632,7 +6738,7 @@ index 7d9119e..388236a 100644
      }
  
      std::unique_ptr<RenderSampler> WebGPUDevice::createSampler(const RenderSamplerDesc &desc) {
-@@ -2933,186 +3781,38 @@ namespace plume {
+@@ -3026,260 +3781,38 @@ namespace plume {
      }
  
      std::unique_ptr<RenderPipeline> WebGPUDevice::createComputePipeline(const RenderComputePipelineDesc &desc) {
@@ -6817,8 +6923,83 @@ index 7d9119e..388236a 100644
      }
  
      std::unique_ptr<RenderAccelerationStructure> WebGPUDevice::createAccelerationStructure(const RenderAccelerationStructureDesc &desc) {
+-        uint64_t offset = 0;
+-        if (!asAllocate(desc.type, desc.size, offset)) {
+-            reportError("the acceleration structure heap has no room for " + std::to_string(desc.size) + " bytes");
+-            return nullptr;
+-        }
+-
+-        auto as = std::make_unique<WebGPUAccelerationStructure>(this, desc, offset);
+-        std::lock_guard<std::mutex> lock(asMutex);
+-        if (as->key != nullptr) {
+-            asByKey[as->key] = as.get();
+-        }
+-
+-        return as;
+-    }
+-
+-    // First fit in the TLAS region or above it. The heap is made on first use, as large as the device allows up to 256 MB, and never grows:
+-    // growing would orphan bind groups and builds already recorded against it.
+-    bool WebGPUDevice::asAllocate(RenderAccelerationStructureType type, uint64_t size, uint64_t &offset) {
+-        std::lock_guard<std::mutex> lock(asMutex);
+-        if (asHeap == nullptr) {
+-            asHeapSize = std::min<uint64_t>({ uint64_t(256) << 20, limits.maxStorageBufferBindingSize, limits.maxBufferSize }) & ~uint64_t(webgpu_as::kAlign - 1);
+-            asHeap = std::make_unique<WebGPUBuffer>(this, RenderBufferDesc::DefaultBuffer(asHeapSize, RenderBufferFlag::STORAGE), false);
+-            asFreeRanges[0] = asTlasRegion;
+-            asFreeRanges[asTlasRegion] = asHeapSize - asTlasRegion;
+-        }
+-
+-        const bool tlas = (type == RenderAccelerationStructureType::TOP_LEVEL);
+-        const uint64_t need = webgpu_as::alignUp(std::max<uint64_t>(size, 1), webgpu_as::kAlign);
+-        for (auto it = asFreeRanges.begin(); it != asFreeRanges.end(); it++) {
+-            if ((it->first < asTlasRegion) != tlas) {
+-                continue;
+-            }
+-
+-            if (it->second >= need) {
+-                offset = it->first;
+-                const uint64_t rest = it->second - need;
+-                asFreeRanges.erase(it);
+-                if (rest > 0) {
+-                    asFreeRanges[offset + need] = rest;
+-                }
+-
+-                return true;
+-            }
+-        }
+-
+-        return false;
+-    }
+-
+-    void WebGPUDevice::asRelease(WebGPUAccelerationStructure *accelerationStructure) {
+-        std::lock_guard<std::mutex> lock(asMutex);
+-        auto key = asByKey.find(accelerationStructure->key);
+-        if ((key != asByKey.end()) && (key->second == accelerationStructure)) {
+-            asByKey.erase(key);
+-        }
+-
+-        uint64_t begin = accelerationStructure->offset;
+-        uint64_t end = begin + webgpu_as::alignUp(std::max<uint64_t>(accelerationStructure->size, 1), webgpu_as::kAlign);
+-
+-        // Merge with free neighbours, never across the TLAS region's edge.
+-        auto next = asFreeRanges.lower_bound(end);
+-        if ((next != asFreeRanges.end()) && (next->first == end) && (end != asTlasRegion)) {
+-            end += next->second;
+-            asFreeRanges.erase(next);
+-        }
+-
+-        auto prev = asFreeRanges.lower_bound(begin);
+-        if ((prev != asFreeRanges.begin()) && (begin != asTlasRegion)) {
+-            prev--;
+-            if ((prev->first + prev->second) == begin) {
+-                begin = prev->first;
+-                asFreeRanges.erase(prev);
+-            }
+-        }
+-
+-        asFreeRanges[begin] = end - begin;
 +        assert(false && "WebGPU has no raytracing.");
-         return nullptr;
++        return nullptr;
      }
  
      std::unique_ptr<RenderPool> WebGPUDevice::createPool(const RenderPoolDesc &desc) {
@@ -6827,7 +7008,7 @@ index 7d9119e..388236a 100644
      }
  
      std::unique_ptr<RenderPipelineLayout> WebGPUDevice::createPipelineLayout(const RenderPipelineLayoutDesc &desc) {
-@@ -3128,7 +3828,7 @@ namespace plume {
+@@ -3295,7 +3828,7 @@ namespace plume {
      }
  
      std::unique_ptr<RenderFramebuffer> WebGPUDevice::createFramebuffer(const RenderFramebufferDesc &desc) {
@@ -6836,14 +7017,66 @@ index 7d9119e..388236a 100644
      }
  
      std::unique_ptr<RenderQueryPool> WebGPUDevice::createQueryPool(uint32_t queryCount) {
-@@ -3136,12 +3836,15 @@ namespace plume {
+@@ -3303,63 +3836,15 @@ namespace plume {
      }
  
      void WebGPUDevice::setBottomLevelASBuildInfo(RenderBottomLevelASBuildInfo &buildInfo, const RenderBottomLevelASMesh *meshes, uint32_t meshCount, bool preferFastBuild, bool preferFastTrace) {
+-        buildInfo = RenderBottomLevelASBuildInfo();
+-        buildInfo.preferFastBuild = preferFastBuild;
+-        buildInfo.preferFastTrace = preferFastTrace;
+-        if (meshCount != 1) {
+-            reportError("a WebGPU BLAS builds from exactly one mesh, not " + std::to_string(meshCount));
+-            return;
+-        }
+-
+-        const RenderBottomLevelASMesh &mesh = meshes[0];
+-        if ((mesh.indexFormat != RenderFormat::R32_UINT) || (mesh.vertexFormat != RenderFormat::R32G32B32_FLOAT) || ((mesh.vertexStride % 4) != 0)) {
+-            reportError("a WebGPU BLAS needs 32-bit indices and float3 positions on a 4-byte stride");
+-            return;
+-        }
 +        assert(false && "WebGPU has no raytracing.");
-     }
++    }
  
+-        WebGPUBlasBuildData data;
+-        data.indexBuffer = static_cast<const WebGPUBuffer *>(mesh.indexBuffer.ref);
+-        data.indexOffset = mesh.indexBuffer.offset;
+-        data.vertexBuffer = static_cast<const WebGPUBuffer *>(mesh.vertexBuffer.ref);
+-        data.vertexOffset = mesh.vertexBuffer.offset;
+-        data.vertexStride = mesh.vertexStride;
+-        data.vertexCount = mesh.vertexCount;
+-        data.triCount = mesh.indexCount / 3;
+-        data.opaque = mesh.isOpaque ? 1 : 0;
+-        buildInfo.meshCount = 1;
+-        buildInfo.primitiveCount = data.triCount;
+-        buildInfo.accelerationStructureSize = webgpu_as::blasSize(data.triCount);
+-        buildInfo.scratchSize = webgpu_as::blasScratchSize(data.triCount);
+-        buildInfo.buildData.resize(sizeof(data));
+-        memcpy(buildInfo.buildData.data(), &data, sizeof(data));
+-    }
+-
+-    // The instance table goes to the user (instancesBufferData) and stays in buildData with absolute BLAS heap offsets; buildTopLevelAS makes
+-    // them relative to the TLAS. An instance whose BLAS isn't a live AS gets a zero mask.
      void WebGPUDevice::setTopLevelASBuildInfo(RenderTopLevelASBuildInfo &buildInfo, const RenderTopLevelASInstance *instances, uint32_t instanceCount, bool preferFastBuild, bool preferFastTrace) {
+-        buildInfo = RenderTopLevelASBuildInfo();
+-        buildInfo.preferFastBuild = preferFastBuild;
+-        buildInfo.preferFastTrace = preferFastTrace;
+-        std::vector<webgpu_as::InstanceIn> in(instanceCount);
+-        std::lock_guard<std::mutex> lock(asMutex);
+-        for (uint32_t i = 0; i < instanceCount; i++) {
+-            const RenderTopLevelASInstance &src = instances[i];
+-            auto it = asByKey.find(src.bottomLevelAS.ref);
+-            memcpy(in[i].objectToWorld, src.transform.m, sizeof(in[i].objectToWorld));
+-            in[i].mask = (it != asByKey.end()) ? src.instanceMask : 0;
+-            in[i].instanceID = src.instanceID;
+-            in[i].cullDisable = src.cullDisable;
+-            in[i].blasOffset = (it != asByKey.end()) ? uint32_t(it->second->offset) : 0;
+-        }
+-
+-        buildInfo.instancesBufferData = webgpu_as::packInstances(in.data(), instanceCount);
+-        buildInfo.buildData = buildInfo.instancesBufferData;
+-        buildInfo.instanceCount = instanceCount;
+-        buildInfo.accelerationStructureSize = webgpu_as::tlasSize(instanceCount);
+-        buildInfo.scratchSize = webgpu_as::kAlign;
 +        assert(false && "WebGPU has no raytracing.");
      }
  
@@ -6852,7 +7085,7 @@ index 7d9119e..388236a 100644
      }
  
      const RenderDeviceCapabilities &WebGPUDevice::getCapabilities() const {
-@@ -3153,11 +3856,13 @@ namespace plume {
+@@ -3371,11 +3856,13 @@ namespace plume {
      }
  
      RenderSampleCounts WebGPUDevice::getSampleCountsSupported(RenderFormat format) const {
@@ -6870,7 +7103,7 @@ index 7d9119e..388236a 100644
      }
  
      bool WebGPUDevice::beginCapture() {
-@@ -3168,29 +3873,26 @@ namespace plume {
+@@ -3386,29 +3873,26 @@ namespace plume {
          return false;
      }
  
@@ -6915,7 +7148,7 @@ index 7d9119e..388236a 100644
      }
  
      const RenderInterfaceCapabilities &WebGPUInterface::getCapabilities() const {
-@@ -3201,20 +3903,11 @@ namespace plume {
+@@ -3419,20 +3903,11 @@ namespace plume {
          return deviceNames;
      }
  
@@ -6940,10 +7173,10 @@ index 7d9119e..388236a 100644
      }
  };
 diff --git a/plume_webgpu.h b/plume_webgpu.h
-index 189ecdb..595c105 100644
+index 0ec6375..595c105 100644
 --- a/plume_webgpu.h
 +++ b/plume_webgpu.h
-@@ -5,140 +5,285 @@
+@@ -5,142 +5,285 @@
  // Licensed under the MIT license. See LICENSE file for details.
  //
  
@@ -7106,6 +7339,7 @@ index 189ecdb..595c105 100644
      struct WebGPUBuffer;
 +    struct WebGPUCommandQueue;
      struct WebGPUDevice;
+-    struct WebGPUAccelerationStructure;
 +    struct WebGPUGraphicsPipeline;
      struct WebGPUInterface;
 -    struct WebGPUPipeline;
@@ -7158,7 +7392,8 @@ index 189ecdb..595c105 100644
 -        std::vector<uint8_t> shadow;
 -        bool readback = false;
 -
--        WebGPUBuffer(WebGPUDevice *device, const RenderBufferDesc &desc);
+-        // cpuShadow false: GPU-only (the AS heap). A buffer flagged ACCELERATION_STRUCTURE is a 16-byte placeholder: its AS lives in the device's AS heap.
+-        WebGPUBuffer(WebGPUDevice *device, const RenderBufferDesc &desc, bool cpuShadow = true);
 +        // What map() hands out. A READBACK buffer's, all its life, holds what its last map brought back. An UPLOAD
 +        // buffer's is made at map() and freed at unmap(), once what was written is out (writeBuffer copies it): kept,
 +        // it was a second copy of the buffer in the heap beside the GPU's, and RT64 keeps the buffers of its 64
@@ -7299,7 +7534,7 @@ index 189ecdb..595c105 100644
  
          WebGPUDescriptorSet(WebGPUDevice *device, const RenderDescriptorSetDesc &desc);
          ~WebGPUDescriptorSet() override;
-@@ -146,24 +291,32 @@ namespace plume {
+@@ -148,24 +291,32 @@ namespace plume {
          void setTexture(uint32_t descriptorIndex, const RenderTexture *texture, RenderTextureLayout textureLayout, const RenderTextureView *textureView) override;
          void setSampler(uint32_t descriptorIndex, const RenderSampler *sampler) override;
          void setAccelerationStructure(uint32_t descriptorIndex, const RenderAccelerationStructure *accelerationStructure) override;
@@ -7345,7 +7580,7 @@ index 189ecdb..595c105 100644
      };
  
      struct WebGPUPipeline : RenderPipeline {
-@@ -174,60 +327,289 @@ namespace plume {
+@@ -176,60 +327,289 @@ namespace plume {
          };
  
          Type type = Type::Unknown;
@@ -7672,7 +7907,7 @@ index 189ecdb..595c105 100644
          void begin() override;
          void end() override;
          void barriers(RenderBarrierStages stages, const RenderBufferBarrier *bufferBarriers, uint32_t bufferBarriersCount, const RenderTextureBarrier *textureBarriers, uint32_t textureBarriersCount) override;
-@@ -265,52 +647,26 @@ namespace plume {
+@@ -267,52 +647,26 @@ namespace plume {
          void discardTexture(const RenderTexture *texture) override;
          void resetQueryPool(const RenderQueryPool *queryPool, uint32_t queryFirstIndex, uint32_t queryCount) override;
          void writeTimestamp(const RenderQueryPool *queryPool, uint32_t queryIndex) override;
@@ -7738,7 +7973,7 @@ index 189ecdb..595c105 100644
          std::unique_ptr<RenderCommandList> createCommandList() override;
          std::unique_ptr<RenderSwapChain> createSwapChain(const RenderSwapChainDesc &desc) override;
          void executeCommandLists(const RenderCommandList **commandLists, uint32_t commandListCount, RenderCommandSemaphore **waitSemaphores, uint32_t waitSemaphoreCount, RenderCommandSemaphore **signalSemaphores, uint32_t signalSemaphoreCount, RenderCommandFence *signalFence) override;
-@@ -319,8 +675,10 @@ namespace plume {
+@@ -321,8 +675,10 @@ namespace plume {
  
      struct WebGPUPool : RenderPool {
          WebGPUDevice *device = nullptr;
@@ -7750,7 +7985,7 @@ index 189ecdb..595c105 100644
          std::unique_ptr<RenderBuffer> createBuffer(const RenderBufferDesc &desc) override;
          std::unique_ptr<RenderTexture> createTexture(const RenderTextureDesc &desc) override;
      };
-@@ -329,76 +687,53 @@ namespace plume {
+@@ -331,95 +687,53 @@ namespace plume {
          std::vector<uint64_t> results;
  
          WebGPUQueryPool(uint32_t queryCount);
@@ -7790,6 +8025,7 @@ index 189ecdb..595c105 100644
 +        bool float32Blendable = false;
 +        uint64_t pushConstantsChunkCount = 0;
          bool depthClipControl = false;
+-        bool textureFormatsTier1 = false;
 -
 -        std::mutex convertMutex;
 -        std::unordered_map<std::string, std::shared_ptr<const WebGPUPreparedShader>> prepared;
@@ -7828,6 +8064,24 @@ index 189ecdb..595c105 100644
 -        uint64_t pushRingSize = 0;
 -        uint64_t pushRingGeneration = 0;
 -
+-        // The page runs on a phone: no software ray queries there.
+-        bool phone = false;
+-
+-        // Software acceleration structures (plume_webgpu_as.h): one storage buffer of fixed size, made on first use. TLASes take the first
+-        // asTlasRegion bytes, so a TLAS bound as the start of the range always comes before its BLASes.
+-        static constexpr uint64_t asTlasRegion = 64 * 1024;
+-        std::mutex asMutex;
+-        std::unique_ptr<WebGPUBuffer> asHeap;
+-        uint64_t asHeapSize = 0;
+-        std::map<uint64_t, uint64_t> asFreeRanges;
+-        std::unordered_map<const RenderBuffer *, WebGPUAccelerationStructure *> asByKey;
+-
+-        // The BLAS builder's pipelines (plume_webgpu_as.cpp), made on the main thread at the first build.
+-        std::shared_ptr<void> asBuilder;
+-
+-        bool asAllocate(RenderAccelerationStructureType type, uint64_t size, uint64_t &offset);
+-        void asRelease(WebGPUAccelerationStructure *accelerationStructure);
+-
 -        WebGPUDevice(WebGPUInterface *renderInterface, const std::string &preferredDeviceName);
 +        bool depth32FloatStencil8 = false;
 +        WGPUBindGroupLayout emptyLayout = nullptr;
@@ -7863,7 +8117,7 @@ index 189ecdb..595c105 100644
          ~WebGPUDevice() override;
          std::unique_ptr<RenderDescriptorSet> createDescriptorSet(const RenderDescriptorSetDesc &desc) override;
          std::unique_ptr<RenderShader> createShader(const void *data, uint64_t size, const char *entryPointName, RenderShaderFormat format) override;
-@@ -422,36 +757,29 @@ namespace plume {
+@@ -443,63 +757,29 @@ namespace plume {
          const RenderDeviceCapabilities &getCapabilities() const override;
          const RenderDeviceDescription &getDescription() const override;
          RenderSampleCounts getSampleCountsSupported(RenderFormat format) const override;
@@ -7880,6 +8134,30 @@ index 189ecdb..595c105 100644
 -        std::shared_ptr<const WebGPUPreparedShader> prepareInterpolation(const std::shared_ptr<const WebGPUPreparedShader> &vertex, const std::shared_ptr<const WebGPUPreparedShader> &pixel);
 -        const WebGPUModule &getModule(const WebGPUPreparedShader &shaderPrepared);
 -        std::string moduleKey(const WebGPUShader *shader, const RenderSpecConstant *specConstants, uint32_t specConstantsCount, WGPUShaderStage stage) const;
+-    };
+-
+-    // A range of the device's AS heap. The buffer RT64 passed in the desc only keys the AS for TLAS instances.
+-    struct WebGPUAccelerationStructure : RenderAccelerationStructure {
+-        WebGPUDevice *device = nullptr;
+-        RenderAccelerationStructureType type = RenderAccelerationStructureType::UNKNOWN;
+-        const RenderBuffer *key = nullptr;
+-        uint64_t offset = 0;
+-        uint64_t size = 0;
+-
+-        WebGPUAccelerationStructure(WebGPUDevice *device, const RenderAccelerationStructureDesc &desc, uint64_t offset);
+-        ~WebGPUAccelerationStructure() override;
+-    };
+-
+-    // RenderBottomLevelASBuildInfo::buildData: the one mesh a WebGPU BLAS builds from.
+-    struct WebGPUBlasBuildData {
+-        const WebGPUBuffer *indexBuffer = nullptr;
+-        uint64_t indexOffset = 0;
+-        const WebGPUBuffer *vertexBuffer = nullptr;
+-        uint64_t vertexOffset = 0;
+-        uint32_t vertexStride = 0;
+-        uint32_t vertexCount = 0;
+-        uint32_t triCount = 0;
+-        uint32_t opaque = 0;
 +        void setReadbackCallback(void (*callback)()) override;
 +        bool isLost() const override;
 +        WGPUBindGroupLayout getBindGroupLayout(const std::string &key, const std::vector<WGPUBindGroupLayoutEntry> &entries);
@@ -7890,6 +8168,9 @@ index 189ecdb..595c105 100644
 +        WGPURenderPipeline getClearPipeline(const WebGPUFramebuffer *framebuffer, int32_t colorAttachment, bool clearDepth, bool clearStencil);
      };
  
+-    // Encodes a BLAS build into its own compute pass (main thread, during replay); plume_webgpu_as.cpp.
+-    void webgpuEncodeBlasBuild(WebGPUDevice *device, WGPUCommandEncoder encoder, const WebGPUBlasBuildData &data, uint64_t dstOffset, const WebGPUBuffer *scratch, uint64_t scratchOffset);
+-
      struct WebGPUInterface : RenderInterface {
 -        WebGPUShaderConverter converter;
 -        WGPUInstance instance = nullptr;
