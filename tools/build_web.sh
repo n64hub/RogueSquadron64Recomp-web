@@ -83,7 +83,13 @@ N64Recomp lib/N64ModernRuntime/N64Recomp $(shared N64Recomp)"
 }
 
 if [[ "$1" == --patches ]]; then
-    [[ -z "${RS_WEB_INSIDE:-}" ]] || git config --global --add safe.directory '*'
+    if [[ -n "${RS_WEB_INSIDE:-}" ]]; then
+        git config --global --add safe.directory '*'
+        # apply.cmake fetches upstream's commit for a three-way merge, and GitHub answers most of this image's git's (2.43,
+        # with curl 8.5) protocol v2 fetches with a 401 ("could not read Username"); v0 doesn't have that. N64Recomp-browser
+        # tries v0 itself after v2 from its next release, so this goes once lib/N64Recomp-browser is past v0.254.0.
+        git config --global protocol.version 0
+    fi
     patch_submodules
     exit 0
 fi
