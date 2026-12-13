@@ -1206,10 +1206,10 @@ index 95b0f18..82cb058 100644
          VulkanDevice(VulkanInterface *renderInterface, const std::string &preferredDeviceName);
          ~VulkanDevice() override;
 diff --git a/plume_webgpu.cpp b/plume_webgpu.cpp
-index eb37aa5..388236a 100644
+index eb37aa5..44f3910 100644
 --- a/plume_webgpu.cpp
 +++ b/plume_webgpu.cpp
-@@ -5,898 +5,681 @@
+@@ -5,898 +5,683 @@
  // Licensed under the MIT license. See LICENSE file for details.
  //
  
@@ -2616,11 +2616,13 @@ index eb37aa5..388236a 100644
 +        textureDesc.sampleCount = std::max(desc.multisampling.sampleCount, 1U);
          textureDesc.usage = WGPUTextureUsage_TextureBinding;
 -        if (sampleCount == 1) {
-+        if (!multisampled) {
++        // A multisampled texture is copied only whole and to one of its own sample count: RT64 copies a depth target so
++        // (RenderTarget::saveDepth), so a multisampled depth target may be copied too.
++        if (!multisampled || (desc.flags & RenderTextureFlag::DEPTH_TARGET)) {
              textureDesc.usage |= WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
          }
  
-@@ -904,29 +687,69 @@ namespace plume {
+@@ -904,29 +689,69 @@ namespace plume {
              textureDesc.usage |= WGPUTextureUsage_RenderAttachment;
          }
  
@@ -2702,7 +2704,7 @@ index eb37aa5..388236a 100644
      }
  
      std::unique_ptr<RenderTextureView> WebGPUTexture::createTextureView(const RenderTextureViewDesc &desc) const {
-@@ -934,1157 +757,2394 @@ namespace plume {
+@@ -934,1157 +759,2394 @@ namespace plume {
      }
  
      void WebGPUTexture::setName(const std::string &name) {
@@ -5964,7 +5966,7 @@ index eb37aa5..388236a 100644
      }
  
      static bool coversFramebuffer(const WebGPUFramebuffer *framebuffer, const RenderRect *clearRects, uint32_t clearRectsCount) {
-@@ -2092,641 +3152,334 @@ namespace plume {
+@@ -2092,641 +3154,334 @@ namespace plume {
              return true;
          }
  
@@ -6850,7 +6852,7 @@ index eb37aa5..388236a 100644
      }
  
      // WebGPUQueryPool
-@@ -2735,8 +3488,9 @@ namespace plume {
+@@ -2735,8 +3490,9 @@ namespace plume {
          results.resize(queryCount, 0);
      }
  
@@ -6862,7 +6864,7 @@ index eb37aa5..388236a 100644
  
      const uint64_t *WebGPUQueryPool::getResults() const {
          return results.data();
-@@ -2748,266 +3502,270 @@ namespace plume {
+@@ -2748,266 +3504,270 @@ namespace plume {
  
      // WebGPUDevice
  
@@ -7350,7 +7352,7 @@ index eb37aa5..388236a 100644
      }
  
      std::unique_ptr<RenderDescriptorSet> WebGPUDevice::createDescriptorSet(const RenderDescriptorSetDesc &desc) {
-@@ -3015,12 +3773,7 @@ namespace plume {
+@@ -3015,12 +3775,7 @@ namespace plume {
      }
  
      std::unique_ptr<RenderShader> WebGPUDevice::createShader(const void *data, uint64_t size, const char *entryPointName, RenderShaderFormat format) {
@@ -7364,7 +7366,7 @@ index eb37aa5..388236a 100644
      }
  
      std::unique_ptr<RenderSampler> WebGPUDevice::createSampler(const RenderSamplerDesc &desc) {
-@@ -3028,260 +3781,38 @@ namespace plume {
+@@ -3028,260 +3783,38 @@ namespace plume {
      }
  
      std::unique_ptr<RenderPipeline> WebGPUDevice::createComputePipeline(const RenderComputePipelineDesc &desc) {
@@ -7634,7 +7636,7 @@ index eb37aa5..388236a 100644
      }
  
      std::unique_ptr<RenderPipelineLayout> WebGPUDevice::createPipelineLayout(const RenderPipelineLayoutDesc &desc) {
-@@ -3297,7 +3828,7 @@ namespace plume {
+@@ -3297,7 +3830,7 @@ namespace plume {
      }
  
      std::unique_ptr<RenderFramebuffer> WebGPUDevice::createFramebuffer(const RenderFramebufferDesc &desc) {
@@ -7643,7 +7645,7 @@ index eb37aa5..388236a 100644
      }
  
      std::unique_ptr<RenderQueryPool> WebGPUDevice::createQueryPool(uint32_t queryCount) {
-@@ -3305,63 +3836,15 @@ namespace plume {
+@@ -3305,63 +3838,15 @@ namespace plume {
      }
  
      void WebGPUDevice::setBottomLevelASBuildInfo(RenderBottomLevelASBuildInfo &buildInfo, const RenderBottomLevelASMesh *meshes, uint32_t meshCount, bool preferFastBuild, bool preferFastTrace) {
@@ -7711,7 +7713,7 @@ index eb37aa5..388236a 100644
      }
  
      const RenderDeviceCapabilities &WebGPUDevice::getCapabilities() const {
-@@ -3373,11 +3856,13 @@ namespace plume {
+@@ -3373,11 +3858,13 @@ namespace plume {
      }
  
      RenderSampleCounts WebGPUDevice::getSampleCountsSupported(RenderFormat format) const {
@@ -7729,7 +7731,7 @@ index eb37aa5..388236a 100644
      }
  
      bool WebGPUDevice::beginCapture() {
-@@ -3388,29 +3873,26 @@ namespace plume {
+@@ -3388,29 +3875,26 @@ namespace plume {
          return false;
      }
  
@@ -7774,7 +7776,7 @@ index eb37aa5..388236a 100644
      }
  
      const RenderInterfaceCapabilities &WebGPUInterface::getCapabilities() const {
-@@ -3421,20 +3903,11 @@ namespace plume {
+@@ -3421,20 +3905,11 @@ namespace plume {
          return deviceNames;
      }
  
