@@ -16,6 +16,17 @@ extern "C" unsigned rs64_pause_array_for(uint8_t*, unsigned, unsigned native) {
     return native;
 }
 
+// The text field the front-end test puts at entry 1; none elsewhere.
+static int g_field_w = 0;
+
+extern "C" int rs64_menu_input_box(int slot, int* x)
+{
+
+    *x = 100;
+
+    return slot == 1 ? g_field_w : 0;
+}
+
 static int g_fail = 0;
 #define CHECK(cond) do { if (!(cond)) { ++g_fail; std::fprintf(stderr, "FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); } } while (0)
 #define NEAR(a, b) (std::fabs((a) - (b)) < 1e-3f)
@@ -556,6 +567,24 @@ static void test_pause_drag_scrubs_and_tap_confirms() {
     CHECK((e.poll(Context::PauseMenu, 641).buttons & A) != 0);
 }
 
+// A tap's press waits for the game to read the pad; if the page changed by then (a slow page load), it is dropped, not pressed on the new page.
+static void test_tap_dropped_when_page_changes() {
+    Engine e = make_engine(Context::ListMenu);
+    uint64_t page = 1;
+    e.set_menu_page([&] { return page; });
+    e.set_menu_tap([&](float, float) { return TapAction::Confirm; });
+    e.tap(Context::ListMenu, 0.50f, 0.50f);
+    CHECK((e.poll(Context::ListMenu, 41).buttons & A) != 0);
+    for (int i = 0; i < 10; ++i) {
+        e.poll(Context::ListMenu, 42 + i);
+    }
+    e.tap(Context::ListMenu, 0.50f, 0.50f);
+    page = 2;
+    for (int i = 0; i < 20; ++i) {
+        CHECK((e.poll(Context::ListMenu, 541 + i).buttons & A) == 0);
+    }
+}
+
 static void test_pause_touch_highlights_directly() {
     Engine e = make_engine(Context::PauseMenu);
     std::vector<int> hovered;
@@ -966,6 +995,25 @@ static void test_controller_settings_back() {
     CHECK(std::fabs(top - 216.3f) < 1.0f);
 }
 
+// A text field is tapped and drawn over its whole box (center 100, width 300 in menu units), whatever is typed in it.
+static void test_text_field_box() {
+    setup_menu(3, 0, 0x07);
+    wb(0x800CE730 + 0x04, 13);
+    MenuSnapshot s{};
+    std::vector<Box> bx;
+
+    g_field_w = 300;
+    CHECK(read_menu(g_ram.data(), &s, &bx, 1280, 960));
+    g_field_w = 0;
+
+    const float unit = g_menu_layout.x_scale;
+    float x0, x1, y;
+
+    n64_to_window(g_menu_layout.center_x - 50 * unit, 0, 1280, 960, &x0, &y);
+    n64_to_window(g_menu_layout.center_x + 250 * unit, 0, 1280, 960, &x1, &y);
+    CHECK(bx.size() == 3 && NEAR(bx[1].x0, x0) && NEAR(bx[1].x1, x1) && !NEAR(bx[0].x0, x0));
+}
+
 // SELECT GAME: the side save slots (320x240: x 35..92 and 229..287, y 165..215) step left/right; elsewhere no action.
 static void test_select_game_slots() {
     float x, y;
@@ -1371,6 +1419,7 @@ int main() {
     test_heap_label_entry();
     test_main_menu_calibration();
     test_controller_settings_back();
+    test_text_field_box();
     test_select_game_slots();
     test_level_select_arrows();
     test_account_screen();
@@ -1404,6 +1453,7 @@ int main() {
     test_list_vertical_drag_steps();
     test_list_vertical_drag_inert();
     test_pause_drag_scrubs_and_tap_confirms();
+    test_tap_dropped_when_page_changes();
     test_pause_touch_highlights_directly();
     test_list_tap_calls_menu_and_pulses_a();
     test_carousel_tap_offers_menu_then_a();

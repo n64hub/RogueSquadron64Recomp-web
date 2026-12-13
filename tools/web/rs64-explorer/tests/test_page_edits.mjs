@@ -2,7 +2,7 @@
 // Every edit tool keeps DESIGN.md's safe-editing rules: one undo step, a view that matches the bytes, and undo / redo that restore them exactly.
 // Gizmo and timeline drags are not covered here; gesture tests go in test_smoke_ui.mjs.
 import assert from 'node:assert/strict';
-import { arg, launchExplorer, tool } from './page.mjs';
+import { arg, launchExplorer, tool, settle } from './page.mjs';
 
 const romPath = process.argv[2];
 
@@ -41,7 +41,7 @@ const reads = async (list) => {
   const out = [];
 
   for (const r of list)
-    out.push(await read(r));
+    out.push(await (typeof r === 'function' ? r() : read(r)));
 
   return out;
 };
@@ -67,7 +67,7 @@ const inputs = () => page.evaluate(() => Object.fromEntries([...document.querySe
 
 const open = async (kind, id) => {
   await t('rs64_open', { kind, id });
-  await page.waitForTimeout(1500);
+  await settle(page);
 
   if (kind === 'cutscene')
     await t('rs64_cutscene_play', { action: 'pause' });
@@ -83,8 +83,47 @@ const differ = (a, b) => {
   }
 };
 
+// How the reads differ from what they should be, or null. Panels catch up a moment after an undo, so they get 4 s to.
+const readsDiffer = async (list, want) => {
+  const end = Date.now() + 4000;
+
+  for (;;)
+  {
+    const why = differ(await reads(list), want);
+
+    if (!why || Date.now() > end)
+      return why;
+
+    await page.waitForTimeout(100);
+  }
+};
+
 const LV0 = 'data/level/lv_0';
 const levelRead = [['rs64_level_objects', { limit: 2000 }]];
+
+// Mos Eisley's environment.json, as the project has it.
+const envRead = [() => page.evaluate(async () => envParse(await virtualText(ENV_PATH('lv_0'))))];
+
+// A Scene panel settings button by id (fogMore, skyMore), then one control of the panel it opens set to a value.
+const setLook = (button, selector, value) => page.evaluate(([b, s, v]) => {
+  if ($('lookPanel').hidden)
+    $(b).click();
+
+  return new Promise((done) => setTimeout(done, 500)).then(() => {
+    const el = $('lookBody').querySelector(s);
+
+    if (!el)
+      throw new Error(`no ${s} in the ${$('lookPanel').querySelector('b').textContent} window`);
+
+    if (el.type === 'checkbox')
+      el.checked = v;
+    else
+      el.value = v;
+
+    el.dispatchEvent(new Event('change'));
+  });
+}, [button, selector, value]);
+
 const cutRead = [['rs64_cutscene', {}], ['rs64_cutscene_keys', { actor: 1 }]];
 const menuRead = [['rs64_menu', { menu: 'options' }]];
 
@@ -96,6 +135,35 @@ const addCopy = async () => {
 
   return { type: o.added.type, index: o.added.index };
 };
+
+// A TIE fighter added beside Mos Eisley's start with a new path of its own; returns both. Its path's links are what linkRead reads.
+let tiePath = null;
+
+const addTie = async () => {
+  await open('level', LV0);
+
+  const unit = (await t('rs64_level_add_enemy', { sub: 12, pos: [26, -8, 16] })).added;
+  let name = (await t('rs64_level_links', { type: 0, index: unit.index })).links.path;
+
+  if (!name || name === '-')
+    name = (await t('rs64_level_set_link', { type: 0, index: unit.index, link: 'path', value: '__new' })).links.path;
+
+  tiePath = (await t('rs64_level_objects', { type: 3, limit: 2000 })).items.find((x) => x.name === name);
+
+  return { unit, path: tiePath };
+};
+
+const linkRead = [() => read(['rs64_level_links', { type: 3, index: tiePath.index }]), ...levelRead];
+
+// Every TIE fighter of the open level with the path it flies.
+const tieRead = [
+  () => page.evaluate(async () => {
+    const dv = await rom.read(selected + '/dat');
+
+    return parseDAT(dv).items.filter((x) => x.type === 0 && x.sub === 12).map((x) => [x.index, npcPathGet(dv, x)]);
+  }),
+  ...levelRead
+];
 
 const addButton = async () => (await t('rs64_menu_add_button', { menu: 'options', fields: { type: 'label', label: 'Edit test' } })).id;
 const newShip = async () => (await t('rs64_new_ship', { craft: 'xwing', name: 'Edit Ship' })).ship.id;
@@ -160,6 +228,86 @@ const CASES = [
     }
   },
   {
+    name: 'level_set_link loop',
+    edit: 'rs64_level_set_link',
+    read: linkRead,
+    args: async () => (await addTie(), { type: 3, index: tiePath.index, link: 'loop', value: true }),
+    expect: ([l]) => (l.links.loop && !l.links.attackAtEnd ? null : `links: ${JSON.stringify(l.links)}`)
+  },
+  {
+    name: 'level_set_link next',
+    edit: 'rs64_level_set_link',
+    read: linkRead,
+    args: async () => (await addTie(), { type: 3, index: tiePath.index, link: 'next', value: 'WEDGE_Spline_01' }),
+    expect: ([l]) => (l.links.next.some((n) => n.path === 'WEDGE_Spline_01' && n.always) && l.links.route.pieces.includes('WEDGE_Spline_01') ? null : `links: ${JSON.stringify(l.links)}`)
+  },
+  {
+    name: 'level_set_link then',
+    edit: 'rs64_level_set_link',
+    read: linkRead,
+    args: async () => (await addTie(), {
+      type: 3,
+      index: tiePath.index,
+      link: 'then',
+      value: { rows: [{ kind: 'flag', a: 26, b: 1, paths: ['WEDGE_Spline_02'] }, { kind: 'go', paths: ['WEDGE_Spline_01'] }] }
+    }),
+    expect: ([l]) => {
+      const r = l.links.then.rows;
+
+      return r.length === 2 && r[0].kind === 'flag' && r[0].a === 26 && r[1].kind === 'go' && r[1].paths[0] === 'WEDGE_Spline_01' && l.links.next.find((n) => n.path === 'WEDGE_Spline_01')?.always ? null : `links: ${JSON.stringify(l.links)}`;
+    }
+  },
+  {
+    name: 'level_set_link extend',
+    edit: 'rs64_level_set_link',
+    read: linkRead,
+    args: async () => (await addTie(), { type: 3, index: tiePath.index, link: 'extend' }),
+    expect: ([l]) => (l.links.next.length === 1 && !l.links.attackAtEnd && l.links.route.pieces.length === 2 ? null : `links: ${JSON.stringify(l.links)}`)
+  },
+  {
+    name: 'level_duplicate a unit with its path',
+    edit: 'rs64_level_duplicate',
+    read: tieRead,
+    args: async () => {
+      const { unit, path } = await addTie();
+
+      return { objects: [{ type: 0, index: unit.index }, { type: 3, index: path.index }], offset: [0, 0, 10] };
+    },
+    expect: ([ties]) => {
+      const [a, b] = ties.slice(-2);
+
+      return a[1] && b[1] && a[1] !== b[1] ? null : `the copy flies its own path: ${JSON.stringify(ties.slice(-2))}`;
+    }
+  },
+  {
+    name: 'level_look_set',
+    edit: 'rs64_level_look_set',
+    read: [['rs64_level_look_get', {}], ...envRead],
+    args: async () => (await open('level', LV0), { environment: { fog: { start: 0.5, color: [16, 32, 48] } }, sun: { from: 90 } }),
+    expect: ([look, env]) => (env.fog.start === 0.5 && look.sun.from === 90 && look.sun.strength === 1 ? null : `look: ${JSON.stringify(look)}`)
+  },
+  {
+    name: 'level_look_set water',
+    edit: 'rs64_level_look_set',
+    read: [['rs64_level_look_get', {}]],
+    args: async () => {
+      for (const n of '0123456789abcdefgh')
+      {
+        const look = await read(['rs64_level_look_get', { level: 'data/level/lv_' + n }]);
+
+        if (look.water?.on)
+        {
+          await open('level', look.level);
+
+          return { water: { waves: look.water.waves + 1 } };
+        }
+      }
+
+      throw new Error('no level with water');
+    },
+    expect: ([look]) => (look.water.waves >= 1 ? null : `look: ${JSON.stringify(look)}`)
+  },
+  {
     name: 'level_set_path_points',
     edit: 'rs64_level_set_path_points',
     read: levelRead,
@@ -211,6 +359,66 @@ const CASES = [
     args: async () => (await open('cutscene', 'data/cuts/id0_intro'), { type: 3, frame: 30, params: [8, 75, 65, 0] })
   },
   {
+    name: 'level_fog_colour_from_scene_panel',
+    edit: () => setLook('fogMore', 'input[type=color]', '#102030'),
+    read: envRead,
+    args: async () => open('level', LV0),
+    expect: ([env]) => (env.fog?.color?.join() === '16,32,48' ? null : `environment.json: ${JSON.stringify(env)}`),
+    after: () => page.evaluate(() => $('lookPanel').hidden || $('lookClose').click())
+  },
+  {
+    name: 'level_light_shafts_from_scene_panel',
+    edit: () => setLook('fogMore', 'input[name=hazeAmount]', '0.2'),
+    read: [() => page.evaluate(async () => lightsParse(await virtualText('mod/roguesq_lights.json')).presets)],
+    args: async () => open('level', 'data/level/lv_a'),
+    expect: ([presets]) => {
+      const p = presets.find((q) => q.name === 'haze_taloraan');
+
+      return p && p.level === 10 && p.haze.amount === 0.2 && p.haze.range === 8000 ? null : `presets: ${JSON.stringify(presets)}`;
+    },
+    after: () => page.evaluate(() => $('lookPanel').hidden || $('lookClose').click())
+  },
+  {
+    name: 'level_clouds_from_scene_panel',
+    edit: () => setLook('skyMore', 'input[type=checkbox]', true),
+    read: envRead,
+    args: async () => open('level', LV0),
+    expect: ([env]) => (env.clouds && !Object.keys(env.clouds).length ? null : `environment.json: ${JSON.stringify(env)}`),
+    after: () => page.evaluate(() => $('lookPanel').hidden || $('lookClose').click())
+  },
+  {
+    name: 'cutscene_fog_reach_from_scene_panel',
+    edit: () => setLook('fogMore', 'select', 'stock'),
+    read: envRead,
+    args: async () => open('cutscene', 'data/cuts/id0_intro'),
+    expect: ([env]) => (env.cutscenes?.intro?.reach === 'stock' && !env.fog ? null : `environment.json: ${JSON.stringify(env)}`),
+    after: () => page.evaluate(() => $('lookPanel').hidden || $('lookClose').click())
+  },
+  {
+    name: 'cutscene_add_fog_event',
+    edit: 'rs64_cutscene_add_event',
+    read: cutRead,
+    args: async () => (await open('cutscene', 'data/cuts/id0_intro'), { type: 24, frame: 100, params: [0x0000ff, 0xff, 60, 0] }),
+    expect: ([file]) => {
+      const fog = file.events.filter((e) => e.type === 24);
+
+      return fog.length === 1 && fog[0].kind === 'Fog' && fog[0].frame === 100 && fog[0].params.join() === [0x0000ff, 0xff, 60, 0].join()
+        ? null
+        : `fog event: ${JSON.stringify(fog)}`;
+    }
+  },
+  {
+    name: 'cutscene_add_fog_event with no parameters',
+    edit: 'rs64_cutscene_add_event',
+    read: cutRead,
+    args: async () => (await open('cutscene', 'data/cuts/id0_intro'), { type: 24, frame: 100 }),
+    expect: ([file]) => {
+      const fog = file.events.filter((e) => e.type === 24);
+
+      return fog.length === 1 && fog[0].params.join() === [0xff000000, 0xff, 30, 0].join() ? null : `keeps the fog as it is: ${JSON.stringify(fog)}`;
+    }
+  },
+  {
     name: 'cutscene_delete_event',
     edit: 'rs64_cutscene_delete_event',
     read: cutRead,
@@ -246,7 +454,7 @@ const CASES = [
     args: async () => {
       await open('cutscene', 'data/cuts/id0_intro');
       await levelUnits(true);
-      await page.waitForTimeout(2000);
+      await settle(page);
 
       const tie = await page.evaluate(() => cutLevelHolders().map((o) => o.userData).find((u) => cutTableNameFor(u.source.id) != null)?.placedItem);
 
@@ -273,7 +481,14 @@ const CASES = [
     name: 'lights_set_preset with a cutscene open',
     edit: 'rs64_lights_set_preset',
     read: [['rs64_lights', {}]],
-    args: async () => (await open('cutscene', 'data/cuts/id0_intro'), { name: 'edit_test', preset })
+
+    // From the Menus tab: an undo has to refresh the cutscene, not the menu left behind it.
+    args: async () => {
+      await open('menu', 'options');
+      await open('cutscene', 'data/cuts/id0_intro');
+
+      return { name: 'edit_test', preset };
+    }
   },
   {
     name: 'mod_level_new',
@@ -285,7 +500,7 @@ const CASES = [
     name: 'mod_level_set',
     edit: 'rs64_mod_level_set',
     read: [['rs64_mod_level_get', {}], ['rs64_export_plan', {}]],
-    args: async () => (await t('rs64_mod_level_new', { from: LV0, title: 'Edit Test', blank: true }), await page.waitForTimeout(1500), { set: { description: 'Edit test.' } })
+    args: async () => (await t('rs64_mod_level_new', { from: LV0, title: 'Edit Test', blank: true }), await settle(page), { set: { description: 'Edit test.' } })
   },
   { name: 'new_ship', edit: 'rs64_new_ship', read: [['rs64_export_plan', {}]], args: async () => ({ craft: 'xwing', name: 'Edit Ship' }) },
   { name: 'place_ship', edit: 'rs64_place_ship', read: [['rs64_export_plan', {}]], args: async () => ({ ship: await newShip(), x: 0, z: 0 }) }
@@ -310,8 +525,8 @@ async function runCase(c)
     const pre = await snap();
     const preRead = await reads(c.read);
 
-    await t(c.edit, args);
-    await page.waitForTimeout(500);
+    await (typeof c.edit === 'function' ? c.edit(args) : t(c.edit, args));
+    await settle(page);
 
     const post = await snap();
     const postRead = await reads(c.read);
@@ -323,10 +538,15 @@ async function runCase(c)
     if (errors.length)
       return `page error: ${errors[0]}`;
 
-    await page.evaluate(() => refreshView());
-    await page.waitForTimeout(500);
+    const expectWhy = c.expect?.(postRead);
 
-    const viewWhy = differ(await reads(c.read), postRead);
+    if (expectWhy)
+      return expectWhy;
+
+    await page.evaluate(() => refreshView());
+    await settle(page);
+
+    const viewWhy = await readsDiffer(c.read, postRead);
 
     if (viewWhy)
       return `view: a read after refreshView differs: ${viewWhy}`;
@@ -341,7 +561,7 @@ async function runCase(c)
       return null;
 
     await t('rs64_history', { action: 'undo' });
-    await page.waitForTimeout(500);
+    await settle(page);
 
     const undone = await snap();
     const wrong = Object.keys(post.crc).filter((p) => undone.crc[p] !== (pre.crc[p] ?? post.orig[p]));
@@ -354,20 +574,20 @@ async function runCase(c)
     if (dirtyWhy)
       return `undo: unsaved paths differ: ${dirtyWhy}`;
 
-    const undoWhy = differ(await reads(c.read), preRead);
+    const undoWhy = await readsDiffer(c.read, preRead);
 
     if (undoWhy)
       return `undo: a read differs from before the edit: ${undoWhy}`;
 
     await t('rs64_history', { action: 'redo' });
-    await page.waitForTimeout(500);
+    await settle(page);
 
     const redoCrcWhy = differ((await snap()).crc, post.crc);
 
     if (redoCrcWhy)
       return `redo: bytes differ from after the edit: ${redoCrcWhy}`;
 
-    const redoWhy = differ(await reads(c.read), postRead);
+    const redoWhy = await readsDiffer(c.read, postRead);
 
     return redoWhy ? `redo: a read differs from after the edit: ${redoWhy}` : null;
   } catch (e) {
@@ -380,7 +600,10 @@ async function runCase(c)
   }
 }
 
-for (const c of CASES.filter((x) => !only.length || only.includes(x.name)))
+// --shard 1/2 runs the first of two halves, for run_all.mjs to run side by side.
+const [shard, shards] = arg('--shard', '1/1').split('/').map(Number);
+
+for (const c of CASES.filter((x, i) => i % shards === shard - 1 && (!only.length || only.includes(x.name))))
   report(c.name, await runCase(c));
 
 await explorer.close();

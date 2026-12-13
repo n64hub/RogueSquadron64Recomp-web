@@ -10,6 +10,12 @@ const TERRAIN_PAD = 20;
 // Where a craft on this path starts: the game's route runs from the second point, the first only shapes the curve.
 const pathStart = (path) => path.points[1] ?? path.points[0];
 
+// The path a unit flies: its path pointer where its kind has one (a placed or renamed unit can keep another string after its name), else the name after its own.
+const unitPath = (dv, n) => (npcPathField(n) && npcPathGet(dv, n)) || n.model;
+
+// 64x64 slots in an 8192x8192 atlas, WebGPU's default largest texture.
+const TERRAIN_ATLAS_SLOTS = (8192 / 64) ** 2;
+
 // paint: the level's painted textures (paintPath), for _TEX fields with PAINT_MARK. spare: extra atlas slots that paintCell(cell, rgba) fills to show a cell image
 // during a Soft paint stroke; it returns false once they run out.
 function buildTerrain(hmp, texIds, bank, paint = null, spare = 0)
@@ -43,9 +49,11 @@ function buildTerrain(hmp, texIds, bank, paint = null, spare = 0)
     if (texIds[t.tex] !== undefined && !slots.has(texIds[t.tex]))
       slots.set(texIds[t.tex], slots.size);
 
-  const cols = 16;
+  // Square-ish, so many Soft painted cells stay within WebGPU's default 8192 texture side (16 columns reached it at 2048 slots).
+  const total = slots.size + Math.min(spare, Math.max(0, TERRAIN_ATLAS_SLOTS - slots.size));
+  const cols = Math.max(16, Math.ceil(Math.sqrt(total)));
   const AW = cols * 64;
-  const AH = Math.max(1, Math.ceil((slots.size + spare) / cols)) * 64;
+  const AH = Math.max(1, Math.ceil(total / cols)) * 64;
   const atlas = new Uint8Array(AW * AH * 4).fill(255);
 
   const putSlot = (slot, px) => {
@@ -160,9 +168,12 @@ function buildTerrain(hmp, texIds, bank, paint = null, spare = 0)
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
   g.setIndex(new THREE.BufferAttribute(idx, 1));
 
-  const update = (hm, box) => {
-    if (hm.w !== hmp.w || hm.h !== hmp.h || hm.tiles.some((t) => texIds[t.tex] !== undefined && !slots.has(texIds[t.tex])))
+  // ids: the level's texture list now, which grows when a texture is added; one with no atlas slot needs a full rebuild.
+  const update = (hm, box, ids = texIds) => {
+    if (hm.w !== hmp.w || hm.h !== hmp.h || hm.tiles.some((t) => ids[t.tex] !== undefined && !slots.has(ids[t.tex])))
       return false;
+
+    texIds = ids;
 
     // One tile more each way for the normals across the box edge; a box on the map edge reaches across the drawn border too.
     const x0 = box.x0 <= 0 ? -P : box.x0 - 1;
@@ -183,7 +194,7 @@ function buildTerrain(hmp, texIds, bank, paint = null, spare = 0)
     let slot = cellSlot.get(cell);
 
     if (slot === undefined) {
-      if (cellSlot.size >= spare)
+      if (slots.size + cellSlot.size >= total)
         return false;
 
       slot = slots.size + cellSlot.size;
@@ -274,14 +285,21 @@ function fogFar()
 }
 
 // Every frame, since the range moves with the camera.
-function updateFog() {
+function updateFog()
+{
   if (!scene.fog || !levelFog)
     return;
 
-  const far = fogFar() * +$('optFogDist').value;
+  // A cutscene's own fog (cut.fogNow): a reach that holds the fog keeps it at 1x, as rs64_fog_dist does in game (the thinning tail is not drawn).
+  const now = cut?.fogNow;
+  const holds = now && (now.reach === 'stock' || now.reach === 'thin' || (now.reach === 'auto' && now.start < 0.85));
+  const far = fogFar() * (holds ? 1 : +$('optFogDist').value);
 
-  scene.fog.near = far * levelFog.frac;
+  scene.fog.near = far * (now?.start ?? levelFog.frac);
   scene.fog.far = far;
+
+  if (now)
+    scene.fog.color.setHex((now.rgb[0] << 16) | (now.rgb[1] << 8) | now.rgb[2]);
 }
 
 function applyFog()
@@ -290,6 +308,28 @@ function applyFog()
   const far = fogFar() * +$('optFogDist').value;
 
   scene.fog = new THREE.Fog(levelFog.color, far * levelFog.frac, far);
+}
+
+// The game draws the sky unlit, from inside, behind everything and never fogged.
+function skyMaterials(sky)
+{
+  sky.traverse((o) => {
+    if (!o.isMesh)
+      return;
+
+    o.material = o.userData.infos.map((i) => new THREE.MeshBasicMaterial({
+      map: i.map,
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+      fog: false
+    }));
+
+    delete o.userData.infos;
+    o.userData.shared = true;
+    o.renderOrder = -1;
+  });
 }
 
 async function showLevel(dir, keepView = false, skyOverride = null)
@@ -535,10 +575,40 @@ async function showLevel(dir, keepView = false, skyOverride = null)
   const splines = dat.items.filter((s) => s.type === 3);
   const npcLabel = (n) => (n.sub === 0x27 ? 'Wingmen' : SUBTYPES[n.sub] ?? 'NPC');
 
-  for (const s of splines)
-  {
-    const users = dat.items.filter((n) => n.type === 0 && n.model === s.name);
+  // TIE interceptor generators (0x12) name no path: +0xEC holds (3, path index) instead (Search for the Nonnah's Gen_E3 groups 1 and 2).
+  const pathByIndex = (n) => n.sub === 0x12 && datDv.getUint32(n.offset + 8) > 0xF0 && datDv.getUint16(n.offset + 0xEC) === 3 && datDv.getUint16(n.offset + 0xEE);
 
+  const flownBy = new Map(splines.map((s) => [s, dat.items.filter((n) => n.type === 0 && (unitPath(datDv, n) === s.name || pathByIndex(n) === s.index))]));
+
+  // A craft goes on through a path's links, so the pieces it links into are flown by the same units.
+  for (const [s, users] of [...flownBy].filter(([, u]) => u.length))
+  {
+    const seen = new Set([s]);
+    const todo = [s];
+
+    while (todo.length)
+    {
+      const p = todo.pop();
+
+      for (const f of PATH_LINK_FIELDS.slice(0, 7))
+      {
+        for (const name of nameListGet(datDv, p, f))
+        {
+          const next = splines.find((x) => x.name === name);
+
+          if (next && !seen.has(next))
+          {
+            seen.add(next);
+            todo.push(next);
+            flownBy.set(next, [...new Set([...flownBy.get(next), ...users])]);
+          }
+        }
+      }
+    }
+  }
+
+  for (const [s, users] of flownBy)
+  {
     if (!users.length)
       continue;
 
@@ -676,7 +746,8 @@ async function showLevel(dir, keepView = false, skyOverride = null)
 
       // Spline-following NPCs spawn at their path's start (npcAtAtUpdate/npcAtStUpdate record type 3), not the shared item
       // position. The reference is the spline's full name.
-      const path = npc && it.model && dat.items.find((s) => s.type === 3 && s.points?.length && s.name === it.model);
+      const pathName = npc && unitPath(datDv, it);
+      const path = pathName && dat.items.find((s) => s.type === 3 && s.points?.length && s.name === pathName);
 
       if (path)
         holder.userData.path = path;
@@ -821,7 +892,8 @@ async function showLevel(dir, keepView = false, skyOverride = null)
 
     levelFog = {
       color: new THREE.Color().setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace),
-      frac: fog?.start ?? (lvIndex === 2 ? 0.3 : 0.9)
+      frac: fog?.start ?? (lvIndex === 2 ? 0.3 : 0.9),
+      reach: fog?.reach ?? 'auto'
     };
 
     applyFog();
@@ -918,25 +990,7 @@ async function showLevel(dir, keepView = false, skyOverride = null)
         scene.background = skyColor;
     }
 
-    // The game never fogs the sky.
-    sky.traverse((o) => {
-      if (!o.isMesh)
-        return;
-
-      o.material = o.userData.infos.map((i) => new THREE.MeshBasicMaterial({
-        map: i.map,
-        vertexColors: true,
-        side: THREE.DoubleSide,
-        depthTest: false,
-        depthWrite: false,
-        fog: false
-      }));
-
-      delete o.userData.infos;
-      o.userData.shared = true;
-      o.renderOrder = -1;
-    });
-
+    skyMaterials(sky);
     world.add(sky);
   }
 

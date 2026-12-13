@@ -18,7 +18,7 @@ Right-clicking a placed object in a level opens it here, and **Back** returns.
 1. Right-click a textured part.
 2. **Download texture PNG**.
 3. Paint over it, keeping its size.
-4. Right-click the part again, **Replace texture from image…**.
+4. On the same card, **Replace texture from image…**. If you closed it, right-click the part again.
 
 ![Right-clicking the X-wing opens a card with Replace texture from image](images/model-texture-card.png)
 
@@ -126,7 +126,7 @@ Right-click a part and pick **Add light here**, then drag the bulb to move it.
 
 To make a surface glow instead, right-click it and pick **Make it glow**. Its material then draws at full brightness in game, lit or in shade, even without ray tracing, so every part using that material glows. Give strips or windows their own material to glow alone. Parts drawn only with glowing materials also cast no ray-traced shadow and show in reflections. **Stop it glowing** puts the material back.
 
-The **Ray-traced lights** panel groups lights by *preset*, tied to the model part (**Mesh**) they ride on. It also shows a level's and an effect's lights.
+The **Ray-traced lights** panel groups lights by *preset*, tied to the model part (**Mesh**) they ride on. It also shows an effect's lights, and a level's in Objects mode when you click a bulb or the list button in the Markers list.
 
 Per light:
 

@@ -96,6 +96,49 @@ int main() {
         CHECK(condition_key("config:fast", "") == "config:fast");
     }
 
+    // slider_carry_moves_both_ways_at_60fps (a 60 fps step is 32 / 60 = 0.533)
+    {
+        using rs64::menu::slider_carry;
+
+        const float step = 32.0f / 60.0f;
+        float up = slider_carry(-1.0f, 30, 30.0f + step, 127.0f);
+
+        up = slider_carry(up, (int)up, (float)(int)up + step, 127.0f);
+        CHECK((int)up == 31);
+
+        float down = slider_carry(-1.0f, 30, 30.0f - step, 127.0f);
+
+        down = slider_carry(down, (int)down, (float)(int)down - step, 127.0f);
+        CHECK((int)down == 28 || (int)down == 29);
+        CHECK(slider_carry(126.9f, 126, 127.0f, 127.0f) <= 127.0f);
+        CHECK(slider_carry(0.2f, 0, 0.0f, 127.0f) >= 0.0f);
+        CHECK(slider_carry(40.5f, 30, 30.5f, 127.0f) == 30.5f);
+    }
+
+    // pages_keep_title_and_back_in_place_and_center_their_lines
+    {
+        using namespace rs64::menu;
+
+        for (int count = 1; count <= kMenuRows; ++count)
+        {
+            CHECK(40 + title_offset(40, count) - 18 * (count - 8) == kPageTitleY);
+            CHECK(40 + 36 * (count - 1) - 18 * count + row_offset(40, count, count - 1, kPageBackY) == kPageBackY);
+        }
+
+        const PageFit one = fit_page(0, false);
+        const PageFit three = fit_page(72, false);
+
+        CHECK(three.scale == 1.0f && three.first + 36 == one.first);
+
+        // Eleven lines (DISPLAY SETTINGS with HDR and more) stay above BACK.
+        for (const bool note : { false, true })
+        {
+            const PageFit full = fit_page(360, note);
+
+            CHECK(full.scale < 1.0f && full.first >= (note ? -104 : -144) && full.first + (int)(360 * full.scale) <= 122);
+        }
+    }
+
     std::printf("menu_layout_test: ok\n");
 
     return 0;

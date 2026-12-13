@@ -13,6 +13,7 @@ import argparse
 import concurrent.futures
 import fnmatch
 import json
+import math
 import os
 import re
 import shutil
@@ -38,7 +39,9 @@ OUT = os.path.join(REPO, "dumps", "smoke")
 # invincibility: an unflown craft would otherwise crash (the Trench Run walls) and stop the chain on a game over.
 MODS = ["display-settings", "controls-menu", "quit-prompt", "larger_object_pool.nrm", "invincibility.nrm"]
 MOD_IDS = ["display-settings", "controls-menu", "quit-prompt", "larger_object_pool", "invincibility"]
-SECTIONS = ["boot", "levels", "changes", "menus", "pause", "cutscenes", "perf", "memory", "camera"]
+SECTIONS = ["boot", "levels", "changes", "menus", "pause", "cutscenes", "perf", "memory", "camera", "achievements"]
+RECORDINGS = os.path.join(REPO, "tools", "debug", "recordings")
+RA_MOD = "retroachievements"
 
 # Each launch resets the shared staged profile and copies it, so two games launching at once take turns.
 LAUNCH_LOCK = threading.Lock()
@@ -653,7 +656,10 @@ def cutscene_chain(out, cheats, viewer_path, frames, speed):
         enter(game, os.path.join(out, "cutscene_viewer"))
         parent = viewer_path.split("/")[-2]
         wait_nav(game, rf"\[nav\] menu: selected {re.escape(parent)}$", from_start=True)
-        base = game.call("frame_info")["restarts"].get("cutscene", 0)
+        info = game.call("frame_info")
+
+        # restarts leaves out a clock's first start, so with no cutscene yet (the intro skipped) the first movie would count as 0.
+        base = info["restarts"].get("cutscene", 0) if "cutscene" in info["clocks"] else -1
 
         while True:
             end = None
@@ -701,6 +707,12 @@ def cutscene_chain(out, cheats, viewer_path, frames, speed):
     # A menu boot target fast-forwards every cinematic (for the boot intro), which would skip through the viewer too.
     env = {"ROGUESQ_BOOT_TARGET": f"menu:{viewer_path}", "ROGUESQ_CHEATS": cheats, "ROGUESQ_CINE_FASTFWD": "0"}
     session(out, env, body, speed)
+
+    # The viewer folder only holds what a failure before the first cutscene leaves.
+    viewer = os.path.join(out, "cutscene_viewer")
+
+    if os.path.isdir(viewer) and not os.listdir(viewer):
+        os.rmdir(viewer)
 
 
 def run(args):
@@ -818,6 +830,9 @@ def run(args):
         if wanted(f"memory_level{mem['level']:02d}"):
             memory_run(out, mem["level"], mem["loops"], mem["at"], speed)
 
+        if platform == "windows" and wanted(f"vram_level{mem['level']:02d}"):
+            vram_run(out, mem["level"], speed)
+
     if "camera" in sections:
         cam = m["camera"]
 
@@ -827,6 +842,12 @@ def run(args):
 
             for rate in cam["rates"]:
                 camera_run(out, run_spec["level"], run_spec["craft"], run_spec.get("cheats", ""), run_spec.get("at", cam["at"]), rate, cam, speed)
+
+    if "achievements" in sections and platform == "windows":
+        runs = [r for r in m["achievements"]["runs"] if wanted(achievement_folder(r))]
+
+        if runs:
+            achievements_run(out, runs, args.build, speed)
 
     report_combos(out)
 
@@ -918,6 +939,133 @@ def memory_run(out, level, loops, at, speed):
     session(out, env, body, speed, os.path.join(out, "memory.rec"))
 
 
+def vram_run(out, level, speed):
+    """One launch at MSAA 8X from the boot through `level` and back to SELECT LEVEL, recording the GPU memory allocated as the mission ends into vram_level<id>/vram.json.
+    A growth check can't see targets kept for every screen the session drew (bounded, 3.5 GB at 8X by the first mission, issue #88), so this one measures size."""
+
+    target = os.path.join(out, f"vram_level{level:02d}")
+
+    def body(game):
+
+        enter(game, target)
+
+        # Each wait is capped at 120 s, so it waits again while the run is still on its way.
+        for _ in range(10):
+            try:
+                game.wait_log(r"\[nav\] abort complete", 120, from_start=True)
+                break
+            except Exception as e:
+                if "no log line matched" not in str(e):
+                    raise
+
+        with open(game.log_path, "rb") as f:
+            lines = f.read().decode("utf-8", "replace").splitlines()
+
+        mission_end = [re.search(r"local blocks=\S+ allocs=\d+/([\d.]+)MB", line) for line in lines if "[gpu-mem] state=menu.results" in line]
+
+        if not mission_end or mission_end[0] is None:
+            raise RuntimeError("no [gpu-mem] line at the results screen")
+
+        with open(os.path.join(target, "vram.json"), "w") as f:
+            json.dump({"msaa": 8, "missionEndMB": float(mission_end[0].group(1))}, f, indent=1)
+
+    session(out, {"ROGUESQ_BOOT_TARGET": f"abort:{level}", "ROGUESQ_LOG_GPU_MEM": "1"}, body, speed, settings={"antialiasing": 8})
+
+
+def achievement_folder(run_spec):
+    return "achievements_" + run_spec["rec"].split("/")[0]
+
+
+def recording_header(path):
+    """The key=value lines above a recording's --- line."""
+
+    header = {}
+
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("---"):
+                break
+
+            if "=" in line:
+                key, value = line.strip().split("=", 1)
+                header[key] = value
+
+    return header
+
+
+def achievements_run(out, runs, build, speed):
+    """Replays each mission recording with the retroachievements mod signed in and writes the set's achievements it triggers after the mission starts to
+    achievements_<folder>/achievements.json. A replay keeps the mod spectating, so nothing reaches the account."""
+
+    login = os.environ.get("RS64_RA_LOGIN", "")
+
+    if not os.path.isfile(login):
+        print("achievements: skipped, RS64_RA_LOGIN names no login.json", flush=True)
+
+        return
+
+    mods_json = os.path.join(STAGE, "mods.json")
+    login_copy = os.path.join(STAGE, "mod_data", RA_MOD, "login.json")
+    mod_dir = os.path.join(STAGE, "mods", RA_MOD)
+
+    shutil.copytree(os.path.join(BUILDS, build, "mods", RA_MOD), mod_dir)
+    os.makedirs(os.path.dirname(login_copy), exist_ok=True)
+    shutil.copy2(login, login_copy)
+
+    with open(mods_json, "w") as f:
+        json.dump({"enabled_mods": MOD_IDS + [RA_MOD], "mod_order": MOD_IDS + [RA_MOD]}, f, indent=4)
+
+    try:
+        for run_spec in runs:
+            path = os.path.join(RECORDINGS, run_spec["rec"])
+            header = recording_header(path)
+            target = os.path.join(out, achievement_folder(run_spec))
+
+            def body(game, target=target, rec=run_spec["rec"]):
+
+                enter(game, target)
+                game.wait_log(r"\[ls\] replaying", 120, from_start=True)
+
+                # The active save slot (0x8013A611), as loading the recording's pilot from its slot sets it. This empty profile would otherwise get it at the
+                # debrief, in the frame the medal changes, which the set's gold achievements read as a save load and skip.
+                game.call("rdram_write", {"addr": 0x8013A611, "hex": f"{int(header.get('slot', 0)):02x}"})
+
+                # Each wait is capped at 120 s, so it waits again while the mission is still playing.
+                for _ in range(10):
+                    try:
+                        game.wait_log(r"\[ls\] session ended", 120, from_start=True)
+                        break
+                    except Exception as e:
+                        if "no log line matched" not in str(e):
+                            raise
+
+                game.call("pause_at", {"clock": "menu.results", "frame": 60, "timeout_s": 120}, 255)
+
+                with open(game.log_path, "rb") as f:
+                    lines = f.read().decode("utf-8", "replace").splitlines()
+
+                # Writing the recording's pilot before the mission can trip a medal achievement, which no player's own load does.
+                start = next((i for i, line in enumerate(lines) if "[ls] replaying" in line), len(lines))
+                found = [re.search(r'\[ra\] (?:trigger|unlocked) "(.*?)"', line) for line in lines[start:]]
+                before = [re.search(r'\[ra\] (?:trigger|unlocked) "(.*?)"', line) for line in lines[:start]]
+
+                # The medal the debrief awarded (0x80130B1C + level, 3 = gold), so a missing gold achievement shows whether the run earned it.
+                medal = read(game, 0x80130B1C + int(header["level"]), 1)[0]
+
+                with open(os.path.join(target, "achievements.json"), "w") as f:
+                    json.dump({"rec": rec, "medal": medal, "triggered": [m.group(1) for m in found if m], "before": [m.group(1) for m in before if m]}, f, indent=1)
+
+            env = {"ROGUESQ_BOOT_TARGET": f"level:{header['level']},{header['craft']}", "ROGUESQ_LS_REPLAY": path, "ROGUESQ_LS_KEEP_RUNNING": "1",
+                   "ROGUESQ_LS_CLEAR_MEDAL": "1", "ROGUESQ_LS_GOD": "0"}
+            session(out, env, body, speed)
+    finally:
+        os.remove(login_copy)
+        shutil.rmtree(mod_dir, ignore_errors=True)
+
+        with open(mods_json, "w") as f:
+            json.dump({"enabled_mods": MOD_IDS, "mod_order": MOD_IDS}, f, indent=4)
+
+
 def memory_growth(samples):
     """Median MB per loop that private bytes grow from the third loop on (the first two fill caches), or None below four loops.
     A leak grows every loop; the GPU allocator keeping a block it added (~64 MB, once, on the hangar visit that outgrows its blocks) is one step and leaves the median alone."""
@@ -934,7 +1082,7 @@ def memory_growth(samples):
 
 
 def perf_run(out, level, preset, at, seconds):
-    """One real-speed launch with a repo video preset merged over the pinned profile: held on mission frame `at` to line the runs up, then run `seconds` and RT64's last
+    """One launch with a repo video preset merged over the pinned profile: run at 16x to mission frame `at` to line the runs up, then at real speed for `seconds` and RT64's last
     120 frame times read into perf_level<id>_<preset>/perf.json."""
 
     with open(os.path.join(REPO, "video-presets", preset, "roguesq_video.json"), encoding="utf-8") as f:
@@ -943,7 +1091,7 @@ def perf_run(out, level, preset, at, seconds):
     def body(game):
 
         enter(game, os.path.join(out, f"perf_level{level:02d}_{preset}"))
-        game.call("pause_at", {"clock": "mission", "frame": at, "timeout_s": 240}, 255)
+        game.call("pause_at", {"clock": "mission", "frame": at, "timeout_s": 240, "speed": 16}, 255)
         shot(game, game.target_dir, f"mission-{at:06d}", True)
         game.call("resume")
 
@@ -1080,19 +1228,37 @@ def image_diff_uncached(a, b, diff_path):
 
 
 # Per target kind: the most pixels (percent) that may change by more than PIXEL_DELTA (None = not compared), and the sidecar fields that must match.
-# Missions and pause pages (fixed step, ingame clock) and menus (ROGUESQ_MENU_FIXED, nav clock) match exactly. Cutscenes match except animated water and
-# ground textures and subtitles, which follow the voice stream (measured up to 15%), so their limit only catches a wrong camera, scene or model.
+# Menus (ROGUESQ_MENU_FIXED, nav clock) match exactly. In missions and their pause pages enemies and wingmen drift from run to run (the AT-ST bonus level's probe
+# droids wander at random) and RT shading shifts edges, measured up to 2.24%, so wingmen and npcs are not compared and the picture catches what is visible.
+# Cutscenes match except animated water and ground textures and subtitles, which follow the voice stream (measured up to 15%), so their limit only catches a
+# wrong camera, scene or model.
 RULES = {
     "boot": (0.05, ["state"]),
-    "level": (0.05, ["state", "player", "camera", "wingmen", "npcs"]),
-    "changes": (0.05, ["state", "player", "camera", "wingmen", "npcs"]),
+    "level": (2.5, ["state", "player", "camera"]),
+    "changes": (2.5, ["state", "player", "camera"]),
     "cutscene": (20, ["state"]),
     "menu": (0.05, ["state"]),
     "pause": (0.05, ["state"]),
     # Real-speed runs: the picture follows the wall clock, only perf.json is compared (PERF_SLOWER).
     "perf": (None, ["state"]),
 }
-STAT_FIELDS = ["player", "camera", "wingmen", "npcs"]
+STAT_FIELDS = ["player", "camera"]
+# Game units the player or camera may sit from the other run's spot (measured up to 0.09).
+POS_TOL = 1.0
+
+
+def stat_same(k, a, b):
+    """Whether sidecar field k matches, with player and camera positions within POS_TOL."""
+
+    a, b = a.get(k), b.get(k)
+
+    if k == "camera" and a and b:
+        return math.dist(a, b) <= POS_TOL
+
+    if k == "player" and a and b and a.get("pos") and b.get("pos"):
+        return {**a, "pos": None} == {**b, "pos": None} and math.dist(a["pos"], b["pos"]) <= POS_TOL
+
+    return a == b
 # A preset whose average frame time grew by more than this fraction fails.
 PERF_SLOWER = 0.15
 
@@ -1100,6 +1266,8 @@ PERF_SLOWER = 0.15
 NEW_SHOT = "new, not in the baseline"
 # A memory run whose private bytes grow by more than this per replay of its level (the median, memory_growth) fails.
 MEMORY_GROWTH_MB = 16
+# A VRAM run whose GPU memory at the end of its mission (MSAA 8X, 1280x720) is over this fails: about 1200 MB, and 3100 MB with earlier screens' targets kept.
+VRAM_MISSION_MB = 1500
 # A craft's chase camera fails when its mean distance in a phase at any frame rate differs from the 30 fps run's by more than this fraction.
 CAMERA_SPREAD = 0.05
 
@@ -1130,7 +1298,7 @@ def visual_leaks(run_dir, visual):
 
             a = load_json(control)
             b = load_json(os.path.join(root, name))
-            moved = [k for k in STAT_FIELDS if a.get(k) != b.get(k)]
+            moved = [k for k in STAT_FIELDS if not stat_same(k, a, b)]
 
             if moved:
                 problems[os.path.relpath(os.path.join(root, name[:-5] + ".png"), run_dir)] = f"{spec} moved the game ({', '.join(moved)})"
@@ -1187,7 +1355,7 @@ def compare_rows(baseline, tag, platform):
 
                 ja = load_json(os.path.join(base, rel[:-4] + ".json"))
                 jb = load_json(other[:-4] + ".json")
-                problems += [f"{k} differs" for k in fields if ja.get(k) != jb.get(k)]
+                problems += [f"{k} differs" for k in fields if not stat_same(k, ja, jb)]
 
             if rel in leaks:
                 problems.append(leaks[rel])
@@ -1242,6 +1410,30 @@ def compare_rows(baseline, tag, platform):
 
         was = f"{before:+.1f} -> " if before is not None else ""
         rows.append((f"{rel} ({was}{after:+.1f} MB/loop)", None, [f"grows {after:.1f} MB per loop"] if after > MEMORY_GROWTH_MB else []))
+
+    for root, _, files in os.walk(cur):
+        if "vram.json" not in files:
+            continue
+
+        rel = os.path.relpath(os.path.join(root, "vram.json"), cur)
+        after = load_json(os.path.join(cur, rel))["missionEndMB"]
+        base_path = os.path.join(base, rel)
+        was = f"{load_json(base_path)['missionEndMB']:.0f} -> " if os.path.exists(base_path) else ""
+        rows.append((f"{rel} ({was}{after:.0f} MB at MSAA 8X)", None, [f"{after:.0f} MB, over {VRAM_MISSION_MB} MB"] if after > VRAM_MISSION_MB else []))
+
+    # Achievements are judged against the manifest's list, not the baseline: a run must trigger exactly those.
+    expected = {achievement_folder(r): r["expect"] for r in manifest.get("achievements", {}).get("runs", [])}
+
+    for root, _, files in os.walk(cur):
+        if "achievements.json" not in files:
+            continue
+
+        rel = os.path.relpath(os.path.join(root, "achievements.json"), cur)
+        data = load_json(os.path.join(cur, rel))
+        got = data["triggered"]
+        want = expected.get(os.path.basename(root), [])
+        problems = [f"did not trigger {t}" for t in want if t not in got] + [f"triggered {t}" for t in got if t not in want]
+        rows.append((f"{rel} ({len(got)} triggered, medal {data.get('medal', '?')})", None, problems))
 
     # The chase camera is judged within the current run: each frame rate against the 30 fps run of the same craft.
     for root, _, files in os.walk(cur):

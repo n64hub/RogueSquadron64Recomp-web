@@ -1143,6 +1143,8 @@ bool capture_accepts(const CaptureFilter& f, const Source& s)
 
     if (s.kind == SourceKind::None || s.kind == SourceKind::MouseAxis) return false;
 
+    if (f.lever && s.kind != SourceKind::JoyAxis && s.kind != SourceKind::PadAxis) return false;
+
     // A combo's held input comes from the same device.
     if ((s.with.kind != SourceKind::None) && (s.with.kind == SourceKind::MouseAxis || device_of(held_source(s.with)) != device_of(s))) return false;
 
@@ -1188,6 +1190,8 @@ void top_fields(B& b, F&& f)
     f("joystick_enabled", b.joystick_enabled);
     f("stick_range", b.stick_range);
     f("pad_deadzone", b.pad_deadzone);
+    f("flight_invert_x", b.flight_invert_x);
+    f("flight_invert_y", b.flight_invert_y);
     f("throttle_cruise", b.throttle_cruise);
     f("trigger_resistance", b.trigger_resistance);
 }

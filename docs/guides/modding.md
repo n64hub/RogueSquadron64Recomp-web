@@ -49,7 +49,13 @@ The in-game MODS list opens a page per mod with its name, `version`, `authors` a
 
 ### Shipping a mod with the game
 
-[mods/platforms.json](../../mods/platforms.json) lists which mods in this repo ship with each build. The `desktop` list is copied next to the exe (and into `dist/` for Release) by `tools/mods/stage_mods.cmake`. The `android` list is packed into the APK. The `web` list is packed into the browser build and holds data-only mods, since the browser can't load code mods yet. A mod not listed there ships nowhere. For a code mod, list the built `.nrm` (for example `long_tow_cable.nrm`), not its source folder. Your own mod folders in a build's `mods/` folder are never overwritten.
+[mods/platforms.json](../../mods/platforms.json) lists which mods in this repo ship with each build. The `desktop` list is copied next to the exe (and into `dist/` for Release) by `tools/mods/stage_mods.cmake`. The `android` list is packed into the APK. The `web` list is packed into the browser build and holds data-only mods, since the browser can't load code mods yet. A mod not listed there ships nowhere. For a code mod, list the built `.nrm` (for example `long_tow_cable.nrm`), not its source folder. Your own mod folders in a build's `mods/` folder are never overwritten, but `dist/mods/` holds only the listed mods: anything else there is removed on each Release build.
+
+### Mods and achievements
+
+The `retroachievements` mod runs the game's [RetroAchievements](https://retroachievements.org) set in softcore. It works on Windows, Linux, macOS and Android, but not in the browser. On Linux and macOS it uses the system's libcurl, and without libcurl achievements stay offline. Players sign in under MAIN MENU > ACHIEVEMENTS > ACCOUNT. The password is sent once and never saved. The login token is kept in `mod_data/retroachievements/login.json` in the game's config folder, next to the badges the mod downloads. Treat that file like a password and don't share it.
+
+Achievements count in a mission only when every enabled mod is on the allowed list in `src/game/achievements_block.cpp` or holds nothing but light presets (`roguesq_lights.json`) or a language (a `lang/` folder, see [modding-languages.md](modding-languages.md)), besides `mod.json`, `thumb.png`, `CREDITS.txt` and `LICENSE.txt`. Any other mod stops them counting while it is on, and so do mod levels, the IGIVEUP and TOUGHGUY passcodes, god mode, recording replays, boot targets and debug cheats. The log line `[ach] blocked: <reason>` names the cause.
 
 ## Asset mods
 
@@ -80,8 +86,8 @@ The easiest way to make one is the RS64 Explorer (`tools/web/rs64-explorer`), wh
 
 1. Make your changes:
    - **Textures:** right-click a textured face and pick *Replace texture from image…*
-   - **Object placement:** in a level, right-click a placed object or marker and edit its *Placement* (position, rotation, scale or zone size). Objects can also be duplicated or deleted, except ones the mission script refers to.
-   - **Terrain:** tick *Edit terrain* to sculpt and repaint the ground (placed objects follow it), or import a grey heightmap PNG. Raising or lowering past the level's height range grows it, and the whole level's ground then moves in coarser height steps.
+   - **Object placement:** in a level, click the pencil, pick an object or marker and drag it or set its values in the panel. Objects can also be duplicated or deleted, except ones the mission script refers to.
+   - **Terrain:** click the pencil and pick *Terrain* mode to sculpt and repaint the ground (placed objects follow it), or import a grey heightmap PNG. Raising or lowering past the level's height range grows it, and the whole level's ground then moves in coarser height steps.
    - **Models:** on a player craft, enemy or building in the Models tab, pick *Import model (.glb)…*. A craft's engines, glows and canopy stay; the model's textures take the model's own texture slots, largest first, and a building whose textures others in its level share keeps its colours only.
 2. Click *Export mod* and extract the zip into `mods/`. With more than one kind of change (Levels, Models, Audio, UI, Fonts), it asks how to split them: one mod per kind, groups you name (*+ Group*, then move changes into them), or all in one. Changes that need each other, such as a level and the custom ship it places, always export together, and the dialog says so. The groups are saved with the project.
 
@@ -108,11 +114,11 @@ A `levels.json` at the mod root lists them:
 
 - `template`: a playable stock level, 0-18, or 20 for a walker level. Its mission script runs, so keep the objects it uses (start from a copy of its files). Templates 0, 5, 10 and 15 play their chapter crawl first; Beggar's Canyon (16) has no craft select.
 - A walker level (`"template": 20`, the CHICKEN passcode's level) plays as an AT-ST: SELECT LEVEL lists no craft, it skips the hangar, and it returns to SELECT GAME when it ends. It needs its own `medals` (the level has none to fall back on), and without its own `preview` it shows Mos Eisley's picture.
-- `folder`: up to 48 characters. The level's files are `assets/level/<folder>/` (the template's file names: `dat`, `hmp`, ...) and its [sky](#water-fog-clouds-and-flight-area), its cutscenes `assets/cuts/<folder>_intro` and `_extro`. A file the folder lacks is the template's; `.from` and `.bps` work as anywhere in `assets/`.
+- `folder`: up to 48 characters. The level's files are `assets/level/<folder>/` (the template's file names: `dat`, `hmp`, ...) and its [sky](#water-fog-clouds-and-flight-area), its cutscenes `assets/cuts/<folder>_intro` and `_extro`. A file the folder lacks is the template's, and so is one whose `.bps` was made from a different file and does not apply. `.from` and `.bps` work as anywhere in `assets/`.
 - `title` and `description` show in capitals; characters the menu fonts lack are left out (letters, digits and `! ( ) _ - / \ , . : '` show).
 - `voice`: a stock voice line played as the SELECT LEVEL briefing (none if left out). A recording of your own goes in `assets/level/<folder>/brief` and plays instead: a MORT stream (the game's 8 kHz GSM 06.10 voice codec). The explorer's *Import recording…* makes it from a .wav or .mp3.
 - `assets/level/<folder>/preview` and `previewalpha`: the SELECT LEVEL hologram and its outline mask, 320 x 200 and 160 x 100 JPEGs laid out like the stock `backdrop/levelN` files. Make them with the explorer, since the game's decoder fails on other JPEGs. Left out, the level shows its template's picture.
-- `craft`: approved craft, any of `xwing`, `ywing`, `awing`, `vwing`, `speeder`, `falcon`, `tie`, `t16`, `naboo` (the template's if left out).
+- `craft`: approved craft, any of `xwing`, `ywing`, `awing`, `vwing`, `speeder`, `falcon`, `tie`, `t16`, `naboo` (the template's if left out). The hangar starts on the first one listed.
 - `crawl`: the opening crawl played before the level, by name (one of the mod's [opening crawls](#opening-crawls)). Left out, the template's plays (if it has one); `false` plays none; a name no enabled mod has plays the template's and logs one line. An object with `chapter`, `title`, `body` and `planet` 0-3 (the older form) still plays as written.
 - `music`: the starting song, a song id from the in-mission music cue table (the template's if left out). Music regions placed in the level change it as the player flies into them; the explorer picks both by song name.
 - `medals`: a medal needs all of time (minutes) at most and kills, accuracy (%) and friendlies saved at least; all three tiers or none (the template's). The bonus threshold (secret pickups) is always the template's. Medals earned on mod levels show on SELECT GAME as a second set of counts (blue digits) beside the game's, per save slot.
@@ -168,6 +174,9 @@ Fog and clouds are in `assets/level/<folder>/environment.json`, where `<folder>`
 - `fog.reach`: at a longer draw distance, `scale` moves the fog out with it, `thin` keeps the stock fog and thins it out to the new edge, and `stock` holds a solid wall. Left out, `thin` when `start` is under 0.85, otherwise `scale`.
 - `bounds`: the flight area, as `[min X, max X, min Z, max Z]`: how far in from each map edge, in units (a cell is 2), the craft is turned back. Left out, every side uses the level's own distance from its `player_StartPosition` (0 to 12 on stock levels, 30 on Gerrard V).
 - `clouds`: its presence adds Battle Above Taloraan's cloud sheets. `wind` is `[x, z]` in units per second. `altitude` holds them around one height (Y points down, so above the ground is negative); left out, they stay around the player, which suits a level with no ground. `tint` replaces their tan colour.
+- `cutscenes`: fog for the level's `intro`, `extro` or `special` cutscene, with the same `start`, `reach` and `color` fields as `fog`, for example `"cutscenes": { "intro": { "color": [40, 60, 90] } }`. A field left out keeps the level's.
+- Inside a cutscene, event type 24 changes the fog from its frame. Its first parameter is the colour as `0xRRGGBB` (`0xFF000000` keeps it), the second the reach (0 auto, 1 scale, 2 thin, 3 stock, 255 keeps it), the third how many frames it blends over from the fog before it, and the fourth the start times 1000 (0 keeps it). Reach changes at once. The RS64 Explorer adds it as a *Fog* clip. A cutscene's fog ends with it: the mission after it has the level's.
+- A player who keeps the game's cutscene draw distance (the default) sees stock-range cutscenes, so a cutscene's `reach` shows only with that setting off.
 
 ### Models from other levels
 
@@ -251,7 +260,7 @@ A rule is a `when` line, one action a line, then `end`; `#` starts a comment and
 | `flag <1-128> [value]` / `counter <1-128> [add]` | set an objective flag (default 1) / add to an objective counter (default 1) |
 | `counter <1-128> = <value>` | set an objective counter |
 | `show objective <1-4>` / `hide objective <1-4>` | show or hide that objective's line on the pause screen |
-| `sound <cue>` / `damage <unit> <amount>` | play a stock sound cue / take that much health off a unit |
+| `sound <cue>` / `damage <unit> <amount>` | play stock jingle 0-7 / take that much health off a unit |
 | `send <unit> to <path>` | send a unit, such as a wingman, along a path |
 | `side <unit> rebel`, `imperial` or `civilian` | switch the side a unit fights on (probe droids, radar dishes, power generators, buildings and the World Devastator keep theirs), also for one not loaded yet |
 | `timer <0-7> <seconds>` | set a mission timer, which counts up from there |
@@ -285,11 +294,83 @@ An older `rules.json` still loads; when one mod folder has both files, `rules.tx
 
 Each stock level's own mission script can be read as rules too: the explorer shows them under *Stock mission* in the Level-wide events list, read from your ROM, each named `stock_` and 8 hex digits. On a level marked proven (its stock rules replay the same as its script, solo and in co-op; ten levels so far, listed in [Make a Level Mod](../wiki/Make-a-Level-Mod.md)), a mod can change them in its `rules.txt`: a rule whose `when` line ends in `as stock_80103384` replaces that stock rule, and a line `remove stock_80103508` takes one out. The game then runs the level's stock rules with those changes in place of its script; on a level not yet proven it keeps the script and logs a line. Only the changed rules go in the mod, never the rest of the stock script.
 
-In the explorer, rules are attached to the object they are about: select an area or path event in Events mode, or a unit in Objects mode, and click *+* in the *Level events* list beside its panel, then *+ Add rule* (the object is given a unique name if it needs one). The list holds every rule that names the object, with a search box once it is long; clicking one opens it in a window beside the list. Each rule has an *Only if* box for its condition. *Level-wide events* (bottom right, under the level buttons) switches that list to the level-wide rules (a rule whose object was deleted shows there in red), and its script button shows the whole `rules.txt` to edit as text. Both boxes suggest names from the level as you type and underline in red whatever the game would skip, with the reason below; *Export mod* warns about rules whose object was deleted.
+In the explorer, rules are attached to the object they are about: select an area in Events mode, a path event in Paths mode, or a unit in Objects mode, and click *+* in the *Level events* list beside its panel, then *+ Add rule* (the object is given a unique name if it needs one). The list holds every rule that names the object, with a search box once it is long; clicking one opens it in a window beside the list. Each rule has an *Only if* box for its condition. *Level-wide events* (bottom right, under the level buttons) switches that list to the level-wide rules (a rule whose object was deleted shows there in red), and its script button shows the whole `rules.txt` to edit as text. Both boxes suggest names from the level as you type and underline in red whatever the game would skip, with the reason below; *Export mod* warns about rules whose object was deleted.
 
 Anything the rules cannot say goes in a native mod, which can add its own actions, checks and `custom` events ([Level rules actions](../engine/modding-host-api.md#level-rules-actions)), and run any rules action or read and set rule variables from its own code. A code mod (`.nrm`) can do the same through the `rs64_run_rule_line`, `rs64_rule_var_*` and `rs64_fire_rule_event` exports.
 
 The [exhaust-color](../../mods/exhaust-color/) mod is a different approach: it recolors every craft's exhaust from the player's ROM at startup, driven by a config option.
+
+## Texture packs
+
+A texture pack replaces the game's textures with higher-resolution or redrawn ones. It is separate from the mods above: it does not go in `mods/` or show in the MODS list.
+
+### Using a pack
+
+A pack is a `.rtz` file, a `.zip` or a folder, with `rt64.json` at its top level. Put it next to the game executable and start the game with its name:
+
+```bash
+RogueSquadron64Recomp.exe --texture-pack my-pack.rtz
+```
+
+To use it every time, add `--texture-pack my-pack.rtz` to the game's shortcut. In [RecompLauncher](https://recomplauncher.com), pick the pack under *Add-ons* in the game's setup instead. The log says `[RT64] texture pack 'my-pack.rtz' load OK` when the pack was found. One pack loads at a time this way.
+
+### Making a pack
+
+To change a few textures on a model, an [asset mod](#asset-mods) is easier. For a pack:
+
+1. Make a folder for the pack and put your PNG or DDS images in it. PNG is easiest to start with, and [a large pack should end up as DDS](#retexturing-the-whole-game).
+2. Start the game with `--hle-dev-mode`, which turns on RT64's inspector. It is off by default in release builds.
+3. Press **F1**, open the *Textures* tab, click *Load directory* and pick the folder.
+4. Pause on a frame that shows the texture, right-click it, expand its tile and click *Replace*. Pick your image from the pack's folder.
+5. Click *Save directory* in the *Textures* tab. This writes `rt64.json`.
+
+**F4** turns the replacements on and off to compare them with the originals.
+
+[RT64's texture pack guide](../../lib/rt64/TEXTURE-PACKS.md) covers the `rt64.json` format, DDS conversion and packing the folder into a `.rtz` to share.
+
+#### Image sizes
+
+- Scale both sides of a texture by the same whole number, such as 2x or 4x, and keep every detail in the same place.
+- The game often stores a texture in a larger area, usually 16, 32, 64, 128 or 256 pixels a side, and shows only part of it. A pack image has to cover the stored size. For a 48x24 texture stored as 64x32, a 2x image is 128x64 with the picture in the top left 96x48. Fill the rest by repeating its last row and column.
+- The stored size is the `width` and `height` in the `.tile.json` next to the texture in a [dump](#dumping-textures).
+- Many textures are grayscale, with brightness also used as transparency (`"fmt": 4` in the `.tile.json`). Give those an alpha channel equal to the gray value.
+
+#### Dumping textures
+
+To map many textures at once, dump them as you play. This works in release builds and also turns on the inspector (**F1**):
+
+```bash
+RogueSquadron64Recomp.exe --texture-dump my-dump
+```
+
+Every texture the game loads is saved to that folder, so play through the levels you want to cover. If the inspector is already on, *Start dumping textures* in its *Textures* tab does the same. The files are raw texture data, not images: [RT64's `texture_hasher`](../../lib/rt64/TEXTURE-PACKS.md#generating-hashes) turns them into an `rt64.json`.
+
+#### Retexturing the whole game
+
+Work in PNG, then convert the finished images to DDS before you share the pack. PNG is fine for testing or a few small textures, but a full pack of them loads slowly and can fill the graphics card's memory.
+
+| Format | Video memory for a 1024x1024 image | Use it for |
+| --- | --- | --- |
+| PNG | About 4 MB | Editing and testing |
+| DDS (BC7) | About 1 MB, or 1.3 MB with mipmaps | The pack you share |
+
+1. Convert each PNG to a DDS with the same name, in **BC7** format with **mipmaps**, using [Texconv](https://github.com/Microsoft/DirectXTex/wiki/Texconv) or [Compressonator](https://gpuopen.com/compressonator/). Mipmaps are smaller copies of the image that stop it shimmering in the distance. `rt64.json` needs no changes, because the game uses the DDS when both files are there.
+2. Run these from the folder that holds your pack, using `texture_packer` from [RT64's texture pack tools](https://github.com/rt64/rt64/releases/tag/texture_pack_tools). The first makes a small preview of every texture to show while the full one loads. The second writes `my-pack.rtz` inside the pack folder, leaving out any PNG that has a DDS.
+
+```bash
+texture_packer my-pack --create-low-mip-cache
+texture_packer my-pack --create-pack
+```
+
+Run both again whenever an image changes. Keep your PNGs, since BC7 loses a little quality each time an image is converted.
+
+One BC7 pack works on every device. The Raspberry Pi, many phones and very old graphics cards can't read BC7, so the game unpacks it for them as it loads. That takes as much memory as PNG, so on those devices an image over 512 pixels is shown at a smaller size, taken from its mipmaps. Without mipmaps it loads at full size.
+
+#### Limits in this game
+
+- Textures the game redraws as it runs, such as the HUD radar, can't be replaced.
+- Ground textures can't be replaced on D3D11 or on small GPUs.
+- Dump textures with this game, not another RT64 build, because some textures get a different hash here.
 
 ## Light mods
 

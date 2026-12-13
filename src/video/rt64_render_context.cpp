@@ -9,6 +9,7 @@
 #include <thread>
 #include <mutex>
 #include <vector>
+#include <map>
 #include <filesystem>
 #include <fstream>
 #include "main/renderdoc_capture.h"
@@ -20,6 +21,7 @@ extern SDL_Window* g_sdl_window;
 #endif
 #include "common/rt64_user_configuration.h"
 #include "video/video_config.h"
+#include "video/hdr_display.h"
 
 #ifndef HLSL_CPU
 #define HLSL_CPU
@@ -102,6 +104,39 @@ extern "C" volatile long long g_rs64_snap_us;
 static std::atomic<RT64::Application*> g_rt64_app{nullptr};
 
 static constexpr const char* kLightsFile = "roguesq_lights.json";
+static constexpr uint32_t kTaloraanLevel = 10;
+
+// SDL hands the command line over as UTF-8. A variable set outside the game is in the system's encoding, which UTF-8 decoding rejects by throwing.
+static std::filesystem::path path_from_env(const char* value)
+{
+
+    try {
+        return std::filesystem::path(reinterpret_cast<const char8_t*>(value));
+    } catch (const std::system_error&) {
+        return std::filesystem::path(value);
+    }
+}
+
+// The HDR swap chain asked for (a RenderSwapChainColorSpace): scRGB on Windows, HDR10 elsewhere.
+static int preferred_hdr_space()
+{
+
+    static const int s_space = [] {
+
+        const char* v = recomp::dbg::env_str("ROGUESQ_HDR_FORMAT");
+
+        if (v && std::strcmp(v, "hdr10") == 0) return 2;
+        if (v && std::strcmp(v, "scrgb") == 0) return 1;
+
+#if defined(_WIN32)
+        return 1;
+#else
+        return 2;
+#endif
+    }();
+
+    return s_space;
+}
 
 // Modification times and sizes of every roguesq_lights.json the reader below can see (next to the exe and in mod folders), as one string.
 static std::string light_files_stamp()
@@ -211,6 +246,99 @@ extern "C" int rs64_rt64_inspector_open(void)
 
     // The inspector object always exists to host the Controls window, so only the F1 visibility counts.
     return (app->userConfig.developerMode && app->inspectorVisible) ? 1 : 0;
+}
+
+static const auto g_process_start = std::chrono::steady_clock::now();
+
+// Present time and frame count per level for the exit summary.
+struct RunStats
+{
+    std::mutex mtx;
+    std::map<uint32_t, std::pair<double, size_t>> levels;
+};
+
+static RunStats& run_stats()
+{
+
+    static RunStats* s = new RunStats();
+
+    return *s;
+}
+
+extern "C" void rs64_log_run_summary(void)
+{
+
+    RunStats& s = run_stats();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    const double run_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_process_start).count();
+    std::string line;
+
+    for (const auto& [level, t] : s.levels) {
+        char buf[64];
+
+        snprintf(buf, sizeof(buf), ", level %u %.1f fps", level, t.first > 0.0 ? t.second * 1000.0 / t.first : 0.0);
+        line += buf;
+    }
+
+    fprintf(stderr, "[perf] exit after %.0f s%s\n", run_s, line.c_str());
+    fflush(stderr);
+}
+
+// In a mission, every 30 s: average fps, 99th percentile and worst frame time from RT64's present intervals.
+static void log_mission_frame_times(RT64::Application* app)
+{
+
+    using clock = std::chrono::steady_clock;
+    static clock::time_point s_window0 = clock::now();
+    static std::vector<float> s_ms;
+    static std::vector<float> s_taken;
+
+    if (!app->presentQueue) return;
+
+    const char* st = rs64_state_current_id();
+    const bool in_mission = std::strncmp(st, "mission", 7) == 0 && !rs64_state_in_cinematic();
+
+    app->presentQueue->takeFrameTimes(s_taken);
+    RunStats& stats = run_stats();
+
+    if (in_mission) {
+        s_ms.insert(s_ms.end(), s_taken.begin(), s_taken.end());
+    }
+
+    const bool due = clock::now() - s_window0 >= std::chrono::seconds(30);
+
+    if (s_ms.empty() || (in_mission && !due))
+    {
+        s_window0 = in_mission ? s_window0 : clock::now();
+
+        return;
+    }
+
+    double total = 0.0;
+
+    for (float ms : s_ms) {
+        total += ms;
+    }
+
+    const uint32_t level = rs64_state_level();
+    const size_t frames = s_ms.size();
+    const size_t p99_at = std::min(frames - 1, frames * 99 / 100);
+
+    std::nth_element(s_ms.begin(), s_ms.begin() + p99_at, s_ms.end());
+    const float p99 = s_ms[p99_at];
+    const float worst = *std::max_element(s_ms.begin(), s_ms.end());
+
+    if (in_mission) {
+        fprintf(stderr, "[perf] level %u: %.1f fps, p99 %.1f ms, worst %.1f ms over %zu frames\n", level, frames * 1000.0 / total, p99, worst, frames);
+    }
+
+    std::lock_guard<std::mutex> lk(stats.mtx);
+    auto& t = stats.levels[level];
+
+    t.first += total;
+    t.second += frames;
+    s_ms.clear();
+    s_window0 = clock::now();
 }
 
 extern "C" double rs64_rt64_present_ms(void)
@@ -779,6 +907,13 @@ public:
         app->userConfig.refreshRateTarget = 30;
 #endif
 
+#if defined(__APPLE__) && defined(__x86_64__)
+
+        // Intel Mac GPU drivers crashed inside RT64's idle-work dispatch while another RT64 thread created a command buffer (seen in other RT64 ports on macOS 11).
+        app->userConfig.idleWorkActive = false;
+
+#endif
+
         // A Raspberry Pi's GPU can't keep up above the N64's own resolution, RT64's framebuffer write-back costs it about half its frame time,
         // and the whole-map terrain pass runs slower and draws blocky ground there than the game's own terrain.
         if (is_raspberry_pi()) {
@@ -799,6 +934,9 @@ public:
         }
 
         if (!lr.loaded || lr.migrated) {
+            std::error_code ec;
+            const bool first_run = !lr.loaded && !std::filesystem::exists(cfgPath, ec);
+
             if (!lr.loaded)
             {
                 rs64::settings::keep_bad_file(cfgPath);
@@ -806,7 +944,7 @@ public:
 
             if (rs64::settings::write_file(cfgPath, rs64::video::to_friendly(app->userConfig).dump(2) + "\n")) {
                 fprintf(stderr, "[RT64] wrote %s %s\n", cfgPath.c_str(),
-                        lr.migrated ? "(migrated)" : "(default)");
+                        lr.migrated ? "(migrated)" : first_run ? "(first run, defaults)" : "(default)");
             }
         }
 
@@ -844,6 +982,21 @@ public:
             for (const char* key : { "widescreen", "drawDistance" }) {
                 if (replay_playlist_ && saved.contains(key)) video_cfg_pins_[key] = { live[key], saved[key] };
             }
+
+            std::string line;
+            const json flat = live.flatten();
+
+            for (auto it = flat.begin(); it != flat.end(); ++it) {
+                const std::string& key = it.key();
+
+                if (key.find("/lightLimits") != std::string::npos || key.rfind("/vr", 0) == 0 || key.rfind("/advanced", 0) == 0 || key == "/schema") continue;
+                char num[32];
+
+                snprintf(num, sizeof(num), "%g", it.value().is_number_float() ? it.value().get<double>() : 0.0);
+                line += " " + key.substr(1) + "=" + (it.value().is_number_float() ? std::string(num) : it.value().dump());
+            }
+
+            fprintf(stderr, "[RT64] video settings:%s\n", line.c_str());
         } catch (...) {}
 
         // PresentEarly (default on): the cinematic stays on one VI fb address, so RT64's
@@ -878,6 +1031,17 @@ public:
 
 #endif
 
+#if defined(RS64_OPENXR)
+        hdr_blocked_ = vr;
+#endif
+
+#if defined(_WIN32)
+        const rs64::video::HdrDisplay setup_display = rs64::video::query_hdr_display(window_handle.window);
+#else
+        const rs64::video::HdrDisplay setup_display = rs64::video::query_hdr_display(nullptr);
+#endif
+
+        rs64lights::hdrConfig().request.store(hdr_request(!setup_display.known || setup_display.hdr_on));
         setup_result = map_result(app->setup(thread_id));
 
 #if defined(RS64_OPENXR)
@@ -917,7 +1081,7 @@ public:
                 if (app->textureCache)
                 {
                     std::vector<RT64::ReplacementDirectory> dirs;
-                    dirs.emplace_back(std::filesystem::path(tp));
+                    dirs.emplace_back(path_from_env(tp));
 
                     bool ok = app->textureCache->loadReplacementDirectories(dirs);
                     app->textureCache->textureMap.replacementMapEnabled = ok;
@@ -930,8 +1094,8 @@ public:
             // ROGUESQ_TEXTURE_DUMP_DIR=<dir>: start RT64's texture dumper at boot (the inspector's "Start dumping textures").
             if (const char* dd = env_str("ROGUESQ_TEXTURE_DUMP_DIR")) {
                 if (app->state) {
-                    std::filesystem::create_directories(dd);
-                    app->state->dumpingTexturesDirectory = std::filesystem::path(dd);
+                    app->state->dumpingTexturesDirectory = path_from_env(dd);
+                    std::filesystem::create_directories(app->state->dumpingTexturesDirectory);
 
                     fprintf(stderr, "[RT64] dumping textures to '%s'\n", dd);
                     fflush(stderr);
@@ -1058,14 +1222,45 @@ public:
         diag().log_vi_state();
 
         // Menu display settings: MSAA recreates the render targets first, as the F1 inspector does.
-        // A demo's cutscene stays at the game's own rate: tweening its cloud sheets stuttered (Taloraan's intro).
-        const bool demo_play = rs64::ls::demo_active((const uint8_t*)app->core.RDRAM) && !rs64_state_in_cinematic();
+        // A demo's cutscene stays at the game's own rate (it runs real frames at the mission rate), and so does the Taloraan demo, whose cloud floor and sheets step under tweening.
+        const uint8_t* demo_ram = (const uint8_t*)app->core.RDRAM;
+        const bool demo_play = rs64::ls::demo_active(demo_ram) && !rs64_state_in_cinematic() && rs64::mips::rw(demo_ram, 0x80130B70u) != kTaloraanLevel;
         const rs64::video::ApplyResult menu_cfg = rs64::video::apply_pending(app->userConfig, demo_play);
 
         if (menu_cfg.msaa) app->updateMultisampling();
         if (menu_cfg.changed) app->updateUserConfig(menu_cfg.discard_fbs);
 
+        // Missions and the front end each start with only their own render targets: earlier screens' would stay allocated (3.5 GB at MSAA 8X, issue #88).
+        static bool s_in_mission = false;
+        static bool s_in_menu = false;
+        const char* rt_state = rs64_state_current_id();
+
+        // The unknown state between two screens keeps the last one's flags, or menu -> unknown -> menu would release twice.
+        if (std::strcmp(rt_state, "unknown") != 0)
+        {
+            const bool in_mission = std::strcmp(rt_state, "mission") == 0;
+            const bool in_menu = std::strncmp(rt_state, "menu", 4) == 0;
+
+            if ((in_mission && !s_in_mission) || (in_menu && !s_in_menu))
+            {
+                app->releaseRenderTargets();
+                fprintf(stderr, "[RT64] %s: released the earlier screens' render targets\n", rt_state);
+            }
+
+            s_in_mission = in_mission;
+            s_in_menu = in_menu;
+        }
+
+        rs64_sound_settings_sync(demo_ram);
         maybe_persist_video_cfg();
+
+#if defined(_WIN32)
+        rs64::video::refresh_hdr_display(window_handle_.window, 120);
+#elif defined(__ANDROID__)
+        rs64::video::refresh_hdr_display(nullptr, 120);
+#endif
+
+        push_hdr_config();
 
         const auto pres0 = std::chrono::high_resolution_clock::now();
         app->updateScreen();
@@ -1091,7 +1286,8 @@ public:
 
         RT64::GetShaderCompileStatus(pending, compiled, draws_wait);
 
-        if ((pending != 0) || (compiled == 0))
+        // With ray tracing saved as on, its shaders build from startup too.
+        if ((pending != 0) || (compiled == 0) || app->shaderLibrary->rs64Traced->busy())
         {
             return;
         }
@@ -1141,6 +1337,7 @@ private:
     uint32_t game_vi_origin_ = 0;     // VI origin/width as the game set them, before apply_vi_overrides
     uint32_t game_vi_width_ = 0;
     std::string video_cfg_path_;      // roguesq_video.json next to the exe ("" = disabled)
+    bool hdr_blocked_ = false;
     std::string video_cfg_snapshot_;  // last-persisted userConfig json; F1-menu edits rewrite the file
 
     struct VideoCfgPin {
@@ -1229,6 +1426,41 @@ private:
         rs64::video::set_draw_distance((float)h.draw_pct / 100.0f);
 
         fprintf(stderr, "[ls] replay display: widescreen=%u draw=%.2f (from the recording)\n", h.widescreen, h.draw_pct / 100.0);
+    }
+
+    int hdr_request(bool display_hdr) const
+    {
+        return (rs64::video::hdr_output() && display_hdr && !hdr_blocked_) ? preferred_hdr_space() : 0;
+    }
+
+    // Asks for HDR while HDR output is on and the monitor has HDR on (the present thread rebuilds the swap chain on a change), and resolves the settings' 0 (follow the monitor) to nits for the encode pass.
+    void push_hdr_config()
+    {
+
+        rs64lights::HdrConfig& hdr = rs64lights::hdrConfig();
+        const rs64::video::HdrDisplay display = rs64::video::hdr_display();
+
+#if defined(_WIN32) || defined(__ANDROID__)
+
+        if (display.known)
+        {
+            hdr.request.store(hdr_request(display.hdr_on));
+        }
+
+#else
+        hdr.request.store(hdr_request(true));
+#endif
+
+        const float set_white = rs64::video::hdr_paper_white();
+        const float set_peak = rs64::video::hdr_peak();
+        const float monitor_white = display.known ? display.sdr_white_nits : 200.0f;
+        const float monitor_peak = (display.max_nits > 0.0f) ? display.max_nits : 1000.0f;
+        const float white = (set_white > 0.0f) ? set_white : monitor_white;
+        const float peak = std::max((set_peak > 0.0f) ? set_peak : monitor_peak, white);
+
+        hdr.paperWhite.store(white);
+        hdr.peak.store(peak);
+        hdr.boost.store(rs64::video::hdr_boost() / 100.0f);
     }
 
     // Persist F1-menu display changes back to roguesq_video.json. The menu edits app->userConfig
@@ -1631,20 +1863,30 @@ private:
         // Every present: the nav sequencer needs fresh state to catch fast menu screens.
         rs64_state_poll((const uint8_t*)app->core.RDRAM);
         rs64::discord::poll((const uint8_t*)app->core.RDRAM);
+        log_mission_frame_times(app.get());
 
         diag().log_gamestate();
 
-        // ROGUESQ_LOG_GPU_MEM=1: the GPU allocator's per-heap use on every game-state change, to tell level loads from leftovers.
+        // ROGUESQ_LOG_GPU_MEM=1: the GPU allocator's per-heap use on every game-state change, to tell level loads from leftovers, and 30 presents after an MSAA change, once its targets are rebuilt.
         static const bool s_gpu_mem = env_on("ROGUESQ_LOG_GPU_MEM");
         static std::string s_gpu_mem_state;
+        static uint32_t s_gpu_mem_msaa = 0;
+        static int s_gpu_mem_msaa_wait = -1;
         const char* st = rs64_state_current_id();
+        const uint32_t msaa = app->userConfig.msaaSampleCount();
 
-        if (s_gpu_mem && app->device && s_gpu_mem_state != st)
+        if (s_gpu_mem && s_gpu_mem_msaa != 0 && msaa != s_gpu_mem_msaa) s_gpu_mem_msaa_wait = 30;
+
+        s_gpu_mem_msaa = msaa;
+
+        if (s_gpu_mem && app->device && (s_gpu_mem_state != st || s_gpu_mem_msaa_wait == 0))
         {
             s_gpu_mem_state = st;
-            fprintf(stderr, "[gpu-mem] state=%s %s\n", st, app->device->memoryStats().c_str());
+            fprintf(stderr, "[gpu-mem] state=%s msaa=%ux %s\n", st, msaa, app->device->memoryStats().c_str());
             fflush(stderr);
         }
+
+        if (s_gpu_mem_msaa_wait >= 0) --s_gpu_mem_msaa_wait;
     }
 };
 

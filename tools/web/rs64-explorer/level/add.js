@@ -156,7 +156,10 @@ function renderAddList()
       el.append(elem('div', { className: 'addGroup' }, elem('b', { textContent: group }), rows));
     }
 
-    const row = elem('button', { className: 'addRow' + (placing === e.key ? ' active' : ''), title: e.tip ?? '' });
+    const row = elem('button', {
+      className: 'addRow' + (placing === e.key ? ' active' : ''),
+      title: [e.tip, e.foreign && 'From another level'].filter(Boolean).join('. ')
+    });
 
     const thumb = enemyThumbs.get(e.key);
 
@@ -192,26 +195,91 @@ function renderAddList()
   if (!placing)
     dropGhost();
 
-  const height = placingFlyer() ? ', Shift + move for height' : '';
-  const hint = (placingNeedsPath() ? 'Click a path to fly, or the ground for a new path' : (placeTurns() ? 'Click the ground to place, drag to turn it' : 'Click the ground to place')) + height;
+  if (placePathFor !== placing)
+  {
+    placePathFor = placing;
+    placePath = placingNeedsPath() ? '__new' : '';
+    fillPlacePathPick();
+  }
+
+  addOverlayHint();
+}
+
+function addOverlayHint()
+{
+
+  const height = placingInAir() ? ', Shift + move for height' : '';
+  const chosen = placePathItem();
+
+  const hint = chosen
+    ? `Click to place on ${chosen.name}`
+    : (placingNeedsPath() ? 'Click a path to fly, or the ground for a new path' : (placeTurns() ? 'Click the ground to place, drag to turn it' : 'Click the ground to place')) + height;
 
   $('addOverlayText').textContent = `${hint}: ${addEntries.find((e) => e.key === placing)?.label ?? 'it'}`;
 }
 
 const placingNeedsPath = () => !!placing?.startsWith('enemy:') && UNITS_NEED_PATH.has(+placing.slice(6)) && !UNITS_OWN_PATH.has(+placing.slice(6));
 
-// The flight path under the cursor while placing a unit that must fly one.
+// Units placed with a path field: flyers that fly a wave path, and the kinds that must fly one.
+const placingPathKind = () => placingNeedsPath() || (!!placing?.startsWith('enemy:') && FLYING_UNITS.has(+placing.slice(6)) && !!WAVE_FIELDS[+placing.slice(6)]);
+
+// The path the next placed unit flies: '__new' (a new one each), '' (none) or a flight path's name; set per kind while placing.
+let placePath = '';
+let placePathFor = null;
+let placePathItems = [];
+
+const placePathItem = () => (placingPathKind() ? placePathItems.find((x) => x.name === placePath) ?? null : null);
+
+// The Path box on the placing overlay, for kinds with a path field.
+async function fillPlacePathPick()
+{
+
+  const host = $('addPathPick');
+  const kind = placing;
+
+  host.replaceChildren();
+
+  if (!placingPathKind())
+    return;
+
+  const paths = (await levelItems(selected)).filter((x) => isFlightPath(x) && x.name);
+
+  if (placing !== kind)
+    return;
+
+  placePathItems = paths;
+
+  const pick = selectOf([
+    ['__new', 'New path for each'],
+    ...(placingNeedsPath() ? [] : [['', 'None (goes for the player)']]),
+    ...paths.map((x) => [x.name, x.name])
+  ], placePath, { title: 'The path each unit placed flies' });
+
+  pick.onchange = () => {
+    placePath = pick.value;
+    addOverlayHint();
+  };
+
+  host.replaceChildren(searchable(pick, 'Path'));
+  addOverlayHint();
+}
+
+// The flight path a click would put the unit on: one under the cursor, else the one chosen in the Path box.
 function placingPath(e)
 {
-  if (!placingNeedsPath())
+  if (!placingPathKind())
     return null;
+
+  // While Shift sets the height the unit stays where it is, so a path the cursor crosses does not take it.
+  if (flyShift)
+    return placePathItem();
 
   let o = pick(e, visibleMarkers().filter((m) => m.userData.item && isFlightPath(m.userData.item)))?.object;
 
   while (o && !o.userData.item)
     o = o.parent;
 
-  return o?.userData.item ?? null;
+  return o?.userData.item ?? placePathItem();
 }
 
 // While placing, a see-through marker of the kind follows the cursor over the ground, where a click would put it.
@@ -316,10 +384,29 @@ async function ghostModel(g, kind)
   g.add(mesh);
 }
 
-// The ground point under the cursor in game space (the markers' frame), or null.
+// A level with no ground to place on (Battle above Taloraan, whose land lies 600 units under the play area): things are placed on a level
+// plane at the player start's height instead.
+const skyLevel = () => flyLand?.dir === selected && flyLand.sky;
+const placingInAir = () => placingFlyer() || (!!placing && skyLevel());
+const _skyRay = new THREE.Ray();
+
+// The ground point under the cursor in game space (the markers' frame), or null. On a sky level, the point of the start's plane there.
 function cursorGround(e) {
   const markers = root?.getObjectByName('markers');
   const terrain = root?.getObjectByName('terrain');
+
+  if (markers && flyLand?.dir !== selected)
+    loadFlyLand(selected);
+
+  if (markers && skyLevel())
+  {
+    pick(e, []);
+
+    const ray = _skyRay.copy(raycaster.ray).applyMatrix4(markers.matrixWorld.clone().invert());
+    const t = (flyLand.ground(0, 0) - ray.origin.y) / ray.direction.y;
+
+    return Number.isFinite(t) && t > 0 ? ray.at(t, new THREE.Vector3()) : null;
+  }
 
   if (markers && terrain?.visible && terrain.userData.tiles)
   {
@@ -340,46 +427,55 @@ const flyHeights = new Map();
 
 function placingFlyer()
 {
-  return !!placing?.startsWith('enemy:') && FLYING_UNITS.has(+placing.slice(6));
+  return (!!placing?.startsWith('enemy:') && FLYING_UNITS.has(+placing.slice(6))) || (!!placing?.startsWith('prop:') && propFlies(placing.slice(5), propCatalog?.get(placing)?.item.sub));
 }
 
-// The open level's ground and stock flying height, read once per level while a flyer is being placed.
+// The open level's ground and stock flying height, read once per level the first time the cursor's ground point is asked for.
+let flyLandFor = null;
+
 async function loadFlyLand(dir)
 {
+  if (flyLandFor === dir)
+    return;
+
+  flyLandFor = dir;
+
   const hdv = await rom.read(dir + '/hmp');
   const land = flyerHeight(await levelItems(dir), hmpGrid(parseHMP(hdv)), hdv.getFloat32(0x10));
 
   if (selected === dir)
     flyLand = { dir, ...land };
+
+  flyLandFor = null;
+
+  if (placing)
+    addOverlayHint();
 }
 
-// Where a click would place: the ground under the cursor, or for a flyer that far below the flying height (up is -y), held still while Shift
-// is down so moving the mouse changes the height instead.
+// How far above the ground (or a sky level's plane) the thing being placed starts: the level's flying height for a flyer, on the plane
+// for anything else there, until Shift + move sets another.
+const placeHeight = () => flyHeights.get(selected) ?? (placingFlyer() ? flyLand.height : 0);
+
+// Where a click would place: the ground under the cursor, or in the air that far above it (up is -y), held still while Shift
+// is down so moving the mouse changes the height instead. A sky level's plane can also be gone under.
 function placePoint(e)
 {
-  if (!placingFlyer())
+  if (flyLand?.dir !== selected || !placingInAir())
     return cursorGround(e);
 
-  if (flyLand?.dir !== selected)
-  {
-    loadFlyLand(selected);
-
-    return cursorGround(e);
-  }
-
-  const height = flyHeights.get(selected) ?? flyLand.height;
+  const height = placeHeight();
 
   if (e.shiftKey && (flyShift || cursorGround(e)))
   {
     flyShift ??= { at: cursorGround(e), y: e.clientY, height };
-    flyHeights.set(selected, Math.max(0, Math.min(200, flyShift.height + (flyShift.y - e.clientY) * 0.05)));
+    flyHeights.set(selected, Math.max(flyLand.sky ? -200 : 0, Math.min(200, flyShift.height + (flyShift.y - e.clientY) * 0.05)));
   }
   else
     flyShift = null;
 
   const at = flyShift?.at ?? cursorGround(e);
 
-  return at && new THREE.Vector3(at.x, flyLand.ground(at.x, at.z) - (flyHeights.get(selected) ?? flyLand.height), at.z);
+  return at && new THREE.Vector3(at.x, flyLand.ground(at.x, at.z) - placeHeight(), at.z);
 }
 
 // The flying height shown while placing: a see-through disc at the unit, a line down to the ground and the height by the cursor.
@@ -389,7 +485,7 @@ function showFlyGuide(e, p)
 {
   const markers = root?.getObjectByName('markers');
 
-  if (!p || !placingFlyer() || flyLand?.dir !== selected || !markers)
+  if (!p || !placingInAir() || flyLand?.dir !== selected || !markers)
   {
     flyGuide?.removeFromParent();
     flyGuide = null;
@@ -429,6 +525,7 @@ function showFlyGuide(e, p)
 addEventListener('keyup', (e) => e.key === 'Shift' && (flyShift = null));
 
 canvas.addEventListener('pointermove', (e) => zoneDrag || placeGhost(e));
+canvas.addEventListener('pointerleave', () => ($('flyHeight').hidden = true));
 
 // The median stock size of each zone kind (type 6 subtype), for a zone placed with a click; a copied zone can be the size of a map.
 let zoneSizes = null;
@@ -579,7 +676,7 @@ function placeKind(kind, at, rot = null)
 }
 
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || placeBusy || gizmo.axis || !placeTurns())
+  if (e.button !== 0 || placeBusy || gizmo.axis || !placeTurns() || placingPath(e))
     return;
 
   const a = placePoint(e);
@@ -760,7 +857,7 @@ async function placeEnemy(kind, at, path, rot = null)
   placeBusy = true;
 
   try {
-    await (kind.startsWith('prop:') ? addProp(kind, at, rot) : addEnemy(+kind.slice(6), at, path, rot));
+    await (kind.startsWith('prop:') ? addProp(kind, at, rot) : addEnemy(+kind.slice(6), at, path, rot, placePathFor === kind && placePath === '__new'));
     rememberPlaced();
   } finally {
     placeBusy = false;
@@ -1070,8 +1167,8 @@ async function addProp(key, pos, rot = null)
   await reselect(0, parseDAT(await rom.read(dat)).items.filter((x) => x.type === 0).length - 1);
 }
 
-// path: a flight path of this level for it to start on. A unit that must have a path gets a new one at pos when none is given.
-async function addEnemy(sub, pos, path, rot = null)
+// path: a flight path of this level for it to start on. With newPath (the default for a unit that must have a path) it gets a new one at pos when none is given.
+async function addEnemy(sub, pos, path, rot = null, newPath = UNITS_NEED_PATH.has(sub))
 {
   const t = await enemyTemplate(sub);
 
@@ -1101,10 +1198,10 @@ async function addEnemy(sub, pos, path, rot = null)
     if (sub === 0x37)
       await editAsset(selected + '/dat', (bytes) => datAddDevastatorGuns(bytes, u8(dv), rec));
 
-    if (UNITS_NEED_PATH.has(sub) && !path)
-      await newPathFor(added, rot && THREE.MathUtils.degToRad(rot[1]));
+    if (newPath && !path)
+      await newPathFor(added, THREE.MathUtils.degToRad(added.rot[1]));
     else
-      await reselect(0, added.index);
+      await reselect(0, added.index, true);
   });
 }
 
@@ -1136,8 +1233,10 @@ const HELP_TOOL_NAMES = { view: 'select', translate: 'move', rotate: 'rotate', s
 const HELP_WHEN = {
   selected: () => !!sel,
   tools: () => sel && !sel.fixed && editTools(sel).length,
-  axes: () => HELP_WHEN.tools() && !sel.it.pathEvent,
-  duplicate: () => sel && !sel.fixed && !sel.it.pathEvent,
+  axes: () => !!group || (HELP_WHEN.tools() && !sel.it.pathEvent),
+  duplicate: () => sel && !sel.fixed,
+  eventCopy: () => !!sel?.it.pathEvent,
+  eventPaste: () => canPasteEvent(),
   remove: () => sel && canDelete(sel.it),
   path: () => sel && sel.it.type === 3 && sel.it.sub === 3 && sel.it.points?.length >= 4 && !sel.pathNode
 };
@@ -1161,9 +1260,9 @@ function syncHelp()
 // src is an item of this level, or { it, dv } from another level's DAT (copied inert). zone: { size, rot } written over a zone's footprint (+0x28) and rotation (+0x1C) when it was dragged out.
 async function addItem(src, pos, zone, rot = null)
 {
-  const it = src.it ?? src;
   const dir = selected;
   const dv = src.dv ?? (await rom.read(dir + '/dat'));
+  const it = src.dv ? src.it : recordNow(dv, src.it ?? src);
   let rec = new Uint8Array(dv.buffer, dv.byteOffset + it.offset, dv.getUint32(it.offset + 8)).slice();
 
   if (src.dv)
@@ -1343,7 +1442,8 @@ async function foreignTemplates(dir)
   return out;
 }
 
-async function fillAddKinds() {
+async function fillAddKinds()
+{
   addTemplates = new Map();
 
   for (const m of root?.getObjectByName('markers')?.children ?? [])
@@ -1366,12 +1466,12 @@ async function fillAddKinds() {
     if (!addTemplates.has(k))
       addTemplates.set(k, t);
 
-  if (dir !== selected || editMode !== 'events')
+  if (dir !== selected || !markerMode())
     return;
 
   addEntries = [];
 
-  for (const [group, kinds] of LEGEND_GROUPS)
+  for (const [group, kinds] of LEGEND_GROUPS.filter(([g]) => g.startsWith('Path') === (editMode === 'paths')))
   {
     for (const k of kinds ?? [...addTemplates.keys()].filter((x) => x.startsWith('path:') || x === '3'))
       if (addTemplates.has(k))

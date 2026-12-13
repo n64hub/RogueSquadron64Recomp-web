@@ -112,6 +112,7 @@ struct CliFlag {
 static const CliFlag kCliFlags[] = {
     {"rom",              "ROGUESQ_ROM",              CliFlag::Value, "",  "",  "import the ROM at <path> (.z64, .n64 or .v64) when no valid ROM is stored yet"},
     {"gfx-api",          "ROGUESQ_GFX_API",          CliFlag::Value, "",  "",  "graphics API: vulkan | d3d12 | d3d11 | d3d10 (default auto)"},
+    {"backend",          "ROGUESQ_GFX_API",          CliFlag::Value, "",  "",  "same as --gfx-api"},
     {"precompile-d3d11-shaders", "ROGUESQ_PRECOMPILE_D3D11", CliFlag::Value, "", "", "compile the D3D11 shaders for every combination in <list> into d3d11_shader_cache/ and exit (no ROM needed)"},
     {"precompile-shaders", "ROGUESQ_PRECOMPILE_SHADERS", CliFlag::Bool, "1", "0", "compile every known shader for this GPU with the saved settings, keep them for later launches, then exit"},
     {"hle-dev-mode",     "ROGUESQ_HLE_DEV_MODE",     CliFlag::Bool,  "1", "0", "RT64 ImGui inspector on F1 (default on in Debug)"},
@@ -130,9 +131,15 @@ static const CliFlag kCliFlags[] = {
     {"window-size",     "ROGUESQ_WINDOW_SIZE",      CliFlag::Value, "",  "",  "initial window client size WxH (e.g. 1280x720)"},
     {"hotkeys",          "ROGUESQ_HOTKEYS",          CliFlag::Bool,  "1", "0", "function-key shortcuts (default from roguesq_input.json); --no-hotkeys leaves those keys to the game bindings"},
     {"widescreen",       "ROGUESQ_WIDESCREEN",      CliFlag::Bool,  "1", "0", "expand the aspect ratio to fill the window"},
+    {"vsync",            "ROGUESQ_VSYNC",            CliFlag::Bool,  "1", "0", "wait for the monitor's refresh before showing a frame"},
+    {"triple-buffering", "ROGUESQ_TRIPLE_BUFFERING", CliFlag::Bool,  "1", "0", "queue a third frame for the monitor (default on)"},
+    {"hdr-output",       "ROGUESQ_HDR_OUTPUT",       CliFlag::Bool,  "1", "0", "show the game in HDR on a monitor with HDR on, for this run"},
     {"vr",               "ROGUESQ_VR",               CliFlag::Bool,  "1", "0", "play in a VR headset (OpenXR builds)"},
     {"preset",           "ROGUESQ_VIDEO_CONFIG",     CliFlag::Value, "",  "",  "display settings from a video preset (low | medium | high | ultra | original | vr) or a settings file; changes save there"},
     {"draw-distance",    "ROGUESQ_DRAW_DIST",        CliFlag::Value, "",  "",  "draw distance multiplier, 0.25-8 (e.g. 1.5; capped at 1.3 with legacy terrain)"},
+    {"texture-pack",     "ROGUESQ_TEXTURE_PACK",     CliFlag::Value, "",  "",  "load a texture pack: a folder, .zip or .rtz with rt64.json in it"},
+    {"texture-dump",     "ROGUESQ_TEXTURE_DUMP_DIR", CliFlag::Value, "",  "",  "save every texture the game loads to <folder>, for making a texture pack (also turns on the F1 inspector)"},
+    {"texture-dump-dir", "ROGUESQ_TEXTURE_DUMP_DIR", CliFlag::Value, "",  "",  "same as --texture-dump"},
     {"force-level",      "ROGUESQ_FORCE_LEVEL",      CliFlag::Value, "",  "",  "missions you launch from the menus are level N (0-18)"},
     {"force-craft",      "ROGUESQ_FORCE_CRAFT",      CliFlag::Value, "",  "",  "missions you launch from the menus use craft N (0-8)"},
 

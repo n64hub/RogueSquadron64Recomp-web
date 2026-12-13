@@ -13,7 +13,7 @@ Online co-op runs one game per player. Each instance flies its own player 1 in i
 - Both start the mission together: the host waits at mission start, up to 10 s, for the client to finish loading.
 - Each player keeps the upgrades of the pilot profile they chose before entering MULTIPLAYER.
 - An upgrade collected in a level is given to both players, and saved to both pilots if the mission succeeds (lost on failure, as in single player). The pickup disappears for the other player too, with its pickup sound.
-- The host decides cutscene skips: a scene the host skips (the opening crawl, the hangar launch, a cutscene) is skipped for both, and the client cannot skip on its own.
+- The host decides cutscene skips: a scene the host skips (the opening crawl, the hangar launch, a cutscene, an in-mission camera sequence) is skipped for both, and the client cannot skip on its own.
 - A trigger area either player flies into advances the mission for both (the host runs it once, however many of you are inside).
 - An AT-AT tripped by either player's tow cable falls in both worlds and counts once. Each player sees the other's cable too.
 - The other player's ship carries their pilot name (from the profile they chose), and shows on the radar as a purple dot.
@@ -54,7 +54,6 @@ Base code sees multiplayer only through hooks, actions and flags.
 | `ghost_mode` | `publish_modes` (`ghost_lobby.cpp`) | `lockstep.cpp` (mission init: record only, no hashes) | Online co-op session active (`ROGUESQ_MP` or a menu-started session) |
 | `coop_imposter` | `publish_modes` | the `imposter` hash part's gate (`add_hash_part`), `mp_register.cpp` (pad2 replay) | Player 2 is the imposter (`ROGUESQ_COOP_LOCAL` or ghost mode) |
 | `mp_lobby_state` | `ghost_lobby.cpp` (on lobby state changes) | `nav_sequencer.cpp` | The `Lobby` handshake state |
-| `text_entry` | `ghost_lobby.cpp` (per menu tick) | `input_host.cpp` `update_keyboard_shift` (Android) | The address editor is being typed in |
 | `menu_page_shown` | `rs64_menu_pass` (`menu_config.cpp`) | `mp_register.cpp` `menu_pad` | A mod menu page is up |
 | `hangar_launch` | `skip_filter` (`ghost_lobby.cpp`) | `nav_sequencer.cpp` | The hangar is launching a mission after both players picked |
 | `craft_picked` | `rs64_lobby_craft_select_tick` (`ghost_lobby.cpp`) | `nav_sequencer.cpp` | This player picked a craft in a lobby session; the scripted driver stops pressing so the hangar can launch |
@@ -128,9 +127,8 @@ The hooks live in the menu overlay (`drawRadarIcon`, `tickCraftSelectScreen`, th
 
 ## Menu page layout
 
-Mod menu pages are defined in `roguesq_menu.json` (format: [adding-menus-and-buttons.md](adding-menus-and-buttons.md)). Two fields exist for the multiplayer page:
+Mod menu pages are defined in `roguesq_menu.json` (format: [adding-menus-and-buttons.md](adding-menus-and-buttons.md)). One field exists for the multiplayer page:
 
-- `title_y`: the page title's y offset (written at `gCurrentMenuData+0x52`).
 - `row`: entries sharing a `row` string sit on one line (JOIN GAME and HOST GAME). `page_row_nav` in [menu_config.cpp](../../src/game/menus/menu_config.cpp) then moves the cursor by line (up/down, wrapping) and left/right within a line, remembering the column last used. It runs before the menu reads the pressed word and consumes the presses it handles. A line with a single entry leaves left/right to the entry (a slider's).
 
 ## LAN discovery
@@ -197,7 +195,7 @@ HOST GAME (`host_on_row` in `ghost_lobby.cpp`, choice in `choose_host_address`):
 A typed `:port` (keyboard only, 1-65535) applies to JOIN, HOST and the LAN search; without one, `port` (or `ROGUESQ_MP_PORT`) applies.
 
 - Pad: up/down step the octet (held: every 3 frames after 12, by 10 from 45), left/right move between octets, A or B ends editing. While editing, the editor takes the pad and clears the pressed word so the menu neither moves nor confirms.
-- Keyboard (`typing`): digits, `.` and `:`, at most 21 characters, shown with a caret. `begin_typing` / `type_text` / `type_backspace` / `end_typing`; a typed address that parses replaces the octets. Editing starts in this mode. SDL text input is on exactly while typing (`ghost_lobby.cpp` calls `rs64::mp::text_input`, which reaches `SDL_StartTextInput` / `SDL_StopTextInput` in `host_api_game.cpp`; `input_host.cpp` passes `SDL_TEXTINPUT` and Backspace/Return to the lobby through `rs64::host::run_key_handlers`); on desktop and Android alike the pad only ends it. Presses from held keys (Backspace and Space are bound to B, Return to A) count as typing, and `swallow_frames` drops the A/START presses for a few frames after it ends so they do not reach the menu. On Android a keyboard hidden by the system ends typing.
+- Keyboard (`typing`): digits, `.` and `:`, at most 21 characters, shown with a caret. `begin_typing` / `type_text` / `type_backspace` / `end_typing`; a typed address that parses replaces the octets. Editing starts in this mode. SDL text input is on exactly while typing (`ghost_lobby.cpp` calls `rs64::mp::text_input`, which `host_api_game.cpp` passes to `rs64::app::request_text_input`, and `update_gfx` then calls `SDL_StartTextInput` / `SDL_StopTextInput` on the main thread; `input_host.cpp` passes `SDL_TEXTINPUT` and Backspace/Return to the lobby through `rs64::host::run_key_handlers`); on desktop and Android alike the pad only ends it. Presses from held keys (Backspace and Space are bound to B, Return to A) count as typing, and `swallow_frames` drops the A/START presses for a few frames after it ends so they do not reach the menu. On Android a keyboard hidden by the system ends typing.
 - A saved address the octets cannot show (hostname, IPv6) is kept and joined as-is until the octets are edited. A hostname's `:port` is kept apart from it.
 
 ### Android keyboard
@@ -279,7 +277,7 @@ The NPC slot table (0x80130BB0) has `kNpcSlots` = 0x800 entries of 8 bytes. `all
 
 ## Cutscene skip sharing
 
-The host sends SKIP only for a skip the game took: a timeline it counted (`cutscene_skips`), or the crawl ended by A/START (host flag `crawl_skips`, counted by the toml hook at the crawl's skip branch in `runModelViewerLoop`), so a press the game ignored sends nothing; the hangar launch (from the hangar taking the pick, `0x800CD6F8` set, until the crawl) is still sent on the A or START press. It is tagged with the scene it was made in: a phase (both sides start one at craft select and at mission init) and the number of skippable scenes entered in that phase. The client pulses START when it plays that scene (it may be behind, still loading), stops once the game counted the skip (until then it keeps pulsing, since a press early in the crawl is ignored; one pulse for the launch, which counts nothing), and drops a skip for a scene it already finished; its own A/START do nothing in a skippable scene. Skippable scenes are a cutscene timeline (in-mission cutscenes), the opening crawl (the base `crawl` flag; A or START ends it) and the hangar launch after both picked. `ROGUESQ_MP_TEST_SKIP_CRAWL=1` presses START 60 polls into the crawl (`run-mp.ps1 -HostSkipCrawl`). `ROGUESQ_MP_TEST_NO_SKIP_SHARE=1` ignores the host's skips and `ROGUESQ_NAV_WATCH_CUTSCENES=1` makes the nav sequencer sit through every cutscene; together (`run-mp.ps1 -ClientLate`) they model a late joiner.
+The host sends SKIP only for a skip the game took: a timeline it counted (`cutscene_skips`), or the crawl ended by A, B or START (host flag `crawl_skips`, counted by the toml hook at the crawl's skip branch in `runModelViewerLoop`), so a press the game ignored sends nothing; the hangar launch (from the hangar taking the pick, `0x800CD6F8` set, until the crawl) is still sent on the A or START press. It is tagged with the scene it was made in: a phase (both sides start one at craft select and at mission init) and the number of skippable scenes entered in that phase. The client pulses START when it plays that scene (it may be behind, still loading), stops once the game counted the skip (until then it keeps pulsing, since a press early in the crawl is ignored; one pulse for the launch, which counts nothing), and drops a skip for a scene it already finished; its own A, B and START do nothing in a skippable scene. Skippable scenes are a cutscene timeline (in-mission cutscenes), the opening crawl (the base `crawl` flag; A, B or START ends it), an in-mission camera sequence (the base `mission_camera` flag; A, B or START ends it after its first second, counted with `cutscene_skips`) and the hangar launch after both picked. `ROGUESQ_MP_TEST_SKIP_CRAWL=1` presses START 60 polls into the crawl (`run-mp.ps1 -HostSkipCrawl`). `ROGUESQ_MP_TEST_NO_SKIP_SHARE=1` ignores the host's skips and `ROGUESQ_NAV_WATCH_CUTSCENES=1` makes the nav sequencer sit through every cutscene; together (`run-mp.ps1 -ClientLate`) they model a late joiner.
 
 ## Menu font period
 

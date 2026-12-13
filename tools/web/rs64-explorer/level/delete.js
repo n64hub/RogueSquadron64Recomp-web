@@ -32,9 +32,13 @@ function nameUses(bytes, name, skipFrom, skipTo)
   return n;
 }
 
-async function reloadLevel(dir) {
+// keepCaches: the edit changed only the level's objects, so its textures, materials and terrain are still good and need no rebuild.
+async function reloadLevel(dir, keepCaches = false) {
   $('info').hidden = true;
-  clearCaches();
+
+  if (!keepCaches)
+    clearCaches();
+
   keepPlacing = dir === selected;
 
   try {
@@ -43,7 +47,7 @@ async function reloadLevel(dir) {
     keepPlacing = false;
   }
 
-  if (editMode === 'events')
+  if (markerMode())
     fillAddKinds();
 
   if (editMode === 'objects')
@@ -53,12 +57,16 @@ async function reloadLevel(dir) {
   syncLevelSettings();
 }
 
+// The scene item with its record as the DAT has it now: the scene still holds the old offsets while it rebuilds after an edit that moved records.
+const recordNow = (dv, it) => ({ ...it, ...parseDAT(dv).items.find((x) => x.type === it.type && x.index === it.index && !x.pathEvent) });
+
 async function deleteItem(item)
 {
   const dir = selected;
+  const dv = await rom.read(dir + '/dat');
 
   // A music region and its trigger area go together.
-  const it = item.musicRegion ?? item;
+  const it = recordNow(dv, item.musicRegion ?? item);
   const trigger = it.musicTrigger;
 
   if (it.name && nameUses(romBytes.subarray(0, BLOB_START), it.name, 0, 0))
@@ -71,7 +79,6 @@ async function deleteItem(item)
   if (it.type === 3 || it.pathEvent)
     return deletePathItem(dir, it);
 
-  const dv = await rom.read(dir + '/dat');
   const bytes = u8(dv);
 
   // A unit's own path (no other unit flies it, and the mission's script doesn't name it) can go with it.

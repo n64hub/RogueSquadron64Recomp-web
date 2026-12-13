@@ -64,7 +64,7 @@ set(RS64_RECOMP_INCLUDES
     "${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime/ultramodern/include"
     "${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime/librecomp/include"
     "${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime/N64Recomp/include")
-set(RS64_RECOMP_OPTIONS -fno-strict-aliasing -fwrapv -Wno-unused-variable -Werror=implicit-function-declaration
+set(RS64_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fwrapv -Wno-unused-variable -Werror=implicit-function-declaration
     "SHELL:-include ${CMAKE_SOURCE_DIR}/include/mem_wu.h" "SHELL:-include ${CMAKE_SOURCE_DIR}/include/recomp_imports.h")
 add_library(RecompiledFuncs STATIC ${RECOMP_C_SOURCES} ${RECOMP_CXX_SOURCES} "${CMAKE_SOURCE_DIR}/src/game/toml_hooks.c")
 target_include_directories(RecompiledFuncs PRIVATE ${RS64_RECOMP_INCLUDES})
@@ -104,6 +104,7 @@ add_executable(RogueSquadron64Recomp
     src/input/input_host.cpp
     src/input/touch_host.cpp
     src/main/ui_panels.cpp
+    lib/rt64/src/contrib/imgui/backends/imgui_impl_sdlrenderer2.cpp
     src/game/game_state.cpp
     src/game/nav_sequencer.cpp
     src/input/input_bindings.cpp
@@ -112,6 +113,7 @@ add_executable(RogueSquadron64Recomp
     src/input/touch_menu.cpp
     src/input/touch_config.cpp
     src/video/video_config.cpp
+    src/video/hdr_display.cpp
     src/game/menus/menu_config.cpp
     src/game/menus/controls_menu.cpp
     src/game/menus/mods_menu.cpp
@@ -135,6 +137,10 @@ add_executable(RogueSquadron64Recomp
     src/host_api/host_api.cpp
     src/host_api/host_api_game.cpp
     src/game/builtin_hooks.cpp
+    src/game/achievements_block.cpp
+    src/game/banner.cpp
+    src/game/launcher_events.cpp
+    src/main/recomp_launcher.cpp
     ${FACTOR5_BOOT_C}
     ${MUSYX_AUDIO_C})
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/lockstep/lockstep_core.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -167,6 +173,7 @@ target_include_directories(RogueSquadron64Recomp PRIVATE
     ${RS64_RECOMP_INCLUDES}
     ${CMAKE_SOURCE_DIR}/lib/rt64/src
     ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib
+    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui
     ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/hlslpp/include)
 target_compile_options(RogueSquadron64Recomp PRIVATE -fno-strict-aliasing -fms-extensions)
 # The src/ overrides redefine RecompiledFuncs and runtime symbols; the first definition wins (CMakeLists.txt).

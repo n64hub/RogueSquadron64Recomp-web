@@ -11,6 +11,9 @@ let editMode = null;
 let lastEditMode = 'objects';
 let editTool = 'translate';
 let sel = null;
+
+// Several items selected at once (Shift+click, or a double-click on a unit or path for its whole route); sel is null meanwhile.
+let group = null;
 let placing = null;
 let placeBusy = false;
 let keepPlacing = false;
@@ -89,12 +92,12 @@ $('btnLinks').onclick = () => {
   syncSelPanel();
 };
 
-// The controls list hides to a help button in its corner, remembered for the next visit.
+// The controls list waits behind a help button in its corner until asked for, remembered for the next visit.
 function showHelp(on)
 {
   $('help').hidden = !on;
   $('helpShow').hidden = on;
-  store('rs64.helpHidden', on ? null : true);
+  store('rs64.helpShown', on || null);
 }
 
 for (const b of [$('helpHide'), $('helpShow')])
@@ -102,7 +105,7 @@ for (const b of [$('helpHide'), $('helpShow')])
 
 $('helpHide').onclick = () => showHelp(false);
 $('helpShow').onclick = () => showHelp(true);
-showHelp(!stored('rs64.helpHidden', false));
+showHelp(!!stored('rs64.helpShown', false));
 
 // The side panel's and the brush's sliders get step arrows that move them one notch, the same as dragging. The label names its slider, or a click on its text would press the first arrow.
 for (const input of document.querySelectorAll('#opts input[type=range], #sculptRadius, #sculptStrength, #optFogDist, #optSpread'))
@@ -172,20 +175,31 @@ function setEditSpace(space)
   b.textContent = space === 'world' ? 'Global' : 'Local';
   b.setAttribute('aria-label', b.title);
 
-  if (sel)
+  if (sel || group)
     attachGizmo();
 }
 
 setEditSpace('world');
 $('editSpace').onclick = () => setEditSpace(editSpace === 'world' ? 'local' : 'world');
 gizmo.addEventListener('dragging-changed', (e) => (controls.enabled = !e.value));
-gizmo.addEventListener('objectChange', () => sel && proxyToItem());
+gizmo.addEventListener('objectChange', () => (group ? groupChange() : sel && proxyToItem()));
 
 // A press on the gizmo that moves nothing is not an edit.
-const editState = () => sel && JSON.stringify([sel.it.pos, sel.it.rot, sel.it.scale, sel.it.size, sel.pathAt]);
+const editState = () => (group ? JSON.stringify([
+  editProxy.position,
+  editProxy.quaternion,
+  editProxy.scale
+].map((v) => v.toArray())) : sel && JSON.stringify([
+  sel.it.pos,
+  sel.it.rot,
+  sel.it.scale,
+  sel.it.size,
+  sel.pathAt
+]));
+
 let dragStart = null;
 gizmo.addEventListener('mouseDown', () => (dragStart = editState()));
-gizmo.addEventListener('mouseUp', () => sel && editState() !== dragStart && commitSel());
+gizmo.addEventListener('mouseUp', () => editState() !== dragStart && (group ? commitGroup() : sel && commitSel()));
 canvas.addEventListener('pointerdown', (e) => e.button === 2 && (rmbHeld = true));
 addEventListener('pointerup', (e) => e.button === 2 && (rmbHeld = false));
 
@@ -196,12 +210,16 @@ const editTools = (s) => (isMusicZone(s.it) ? ['translate', 'scale'] : (s.o.user
 const TOOL_KEYS = { KeyQ: 'view', KeyW: 'translate', KeyE: 'rotate', KeyR: 'scale' };
 const editItemOf = (o) => o.userData.placedItem ?? (o.parent?.name === 'markers' ? o.userData.item : null);
 
-// Each mode clicks and hovers only what it edits: Objects = placed objects plus object markers (starts, cameras), Events = the other markers. Terrain and other kinds never get in the way.
-// A box marks the hovered item and the selection. Objects mode = placed models; Events mode = every legend marker (spawns, restarts and cameras included).
-const editTargetsFor = (mode) => (mode === 'objects' ? root.children.filter((o) => o.userData.placedItem && o.visible) : visibleMarkers());
+// Each mode clicks and hovers only what it edits: Objects = placed models, Paths = paths and their path events, Events = every other legend
+// marker (spawns, restarts and cameras included). A box marks the hovered item and the selection.
+const PICK_MODES = ['objects', 'events', 'paths'];
+const pickMode = (m = editMode) => PICK_MODES.includes(m);
+const markerMode = (m = editMode) => m === 'events' || m === 'paths';
+const isPathItem = (it) => it?.type === 3 || !!it?.pathEvent;
+const editTargetsFor = (mode) => (mode === 'objects' ? root.children.filter((o) => o.userData.placedItem && o.visible) : visibleMarkers().filter((o) => isPathItem(o.userData.item) === (mode === 'paths')));
 const editTargets = () => editTargetsFor(editMode);
 
-// Everything editable under the cursor in both edit modes, nearest first, each with the mode it is edited in (ground in front hides it).
+// Everything editable under the cursor in every edit mode, nearest first, each with the mode it is edited in (ground in front hides it).
 function editHitsAll(e)
 {
   const ground = groundDistance(e);
@@ -209,7 +227,7 @@ function editHitsAll(e)
 
   pick(e, []);
 
-  for (const mode of ['objects', 'events'])
+  for (const mode of PICK_MODES)
     for (const h of raycaster.intersectObjects(editTargetsFor(mode), true))
     {
       let o = h.object;
@@ -254,15 +272,15 @@ function editHit(e) {
   return o ? musicOuter(o) : null;
 }
 
-// Right-click in Objects / Events mode lists every editable item under the cursor (nearest first) instead of the inspect card, so nested or
+// Right-click in an edit mode lists every editable item under the cursor (nearest first) instead of the inspect card, so nested or
 // overlapping ones can be picked; hovering a row boxes it in the view.
 function editPickList(e)
 {
-  if (editMode !== 'objects' && editMode !== 'events')
+  if (!pickMode())
     return null;
 
-  // Both edit modes' things, so one list reaches all of them; picking one in the other mode switches to it.
-  const hits = editHitsAll(e);
+  // Every mode's things (only paths in Paths mode), so one list reaches all of them; picking one in another mode switches to it.
+  const hits = editHitsAll(e).filter((h) => editMode !== 'paths' || h.mode === 'paths');
   const found = hits.map((h) => h.o);
   const modeOf = new Map(hits.map((h) => [h.o, h.mode]));
 
@@ -310,7 +328,12 @@ function editPickList(e)
     row.onmouseenter = row.onfocus = () => boxAround(hoverBox, o !== sel?.o && o);
     row.onmouseleave = row.onblur = () => boxAround(hoverBox, null);
     row.onclick = () => choose(o);
-    row.onkeydown = (k) => k.key === 'Enter' && choose(o);
+
+    row.onkeydown = (k) => {
+      if (k.key === 'Enter')
+        choose(o);
+    };
+
     list.append(row);
   }
 
@@ -408,25 +431,64 @@ canvas.addEventListener('pointerleave', () => {
   hud();
 });
 
+const pathHoverMat = new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
+let hoverLine = null;
+
 function editHover(e)
 {
   if (!editMode)
     return false;
 
-  const o = (editMode === 'objects' || editMode === 'events') && !e.buttons && !gizmo.axis && !placing ? editHit(e) : null;
+  const handle = hoverCorner(e);
+
+  // A route's link arrow sits over its path's line and wins the hover: it names the two paths it joins.
+  let arrow = !handle && editMode === 'paths' && !e.buttons && routeArrows.length ? pick(e, routeArrows)?.object : null;
+
+  while (arrow && !arrow.userData.link)
+    arrow = arrow.parent;
+
+  const o = pickMode() && !e.buttons && !gizmo.axis && !placing && !handle && !arrow ? editHit(e) : null;
 
   if (o !== editHovered) {
     editHovered = o;
     hud();
   }
 
-  boxAround(hoverBox, o !== sel?.o && o);
-  canvas.style.cursor = o || placing ? 'pointer' : '';
+  // In Paths mode a hovered path lights its line instead of getting a box.
+  const line = editMode === 'paths' && o && o !== sel?.o && o.userData.item?.type === 3 ? (o.children.find((c) => c.isLine) ?? null) : null;
 
-  if (editMode !== 'events' || !o)
+  if (line !== hoverLine) {
+    if (hoverLine)
+      hoverLine.material = hoverLine.userData.hoverMat;
+
+    hoverLine = line;
+
+    if (line) {
+      line.userData.hoverMat = line.material;
+      line.material = pathHoverMat;
+    }
+  }
+
+  boxAround(hoverBox, !line && o !== sel?.o && o);
+  canvas.style.cursor = handle ? 'move' : (o || placing ? 'pointer' : '');
+
+  if (arrow)
+  {
+    const tip = $('tip');
+    const r = canvas.getBoundingClientRect();
+
+    tip.textContent = arrow.userData.link;
+    tip.style.left = e.clientX - r.left + 14 + 'px';
+    tip.style.top = e.clientY - r.top + 14 + 'px';
+    tip.hidden = false;
+
+    return true;
+  }
+
+  if (!markerMode() || !o)
     $('tip').hidden = true;
 
-  return editMode !== 'events' || !o;
+  return !markerMode() || !o;
 }
 
 function setEditMode(m)
@@ -443,7 +505,7 @@ function setEditMode(m)
   objSetPick(null);
   stopRulePathPick();
 
-  if (m !== 'objects' && m !== 'events')
+  if (!pickMode(m))
     closeObjectives();
 
   $('editPanel').classList.toggle('open', !!m);
@@ -462,10 +524,10 @@ function setEditMode(m)
   $('info').hidden = true;
   hud();
 
-  if (m !== 'events')
+  if (!markerMode(m))
     $('rulesPanel').hidden = true;
 
-  if (m === 'events')
+  if (markerMode(m))
     fillAddKinds();
 
   if (m === 'objects')
@@ -496,6 +558,22 @@ function setTool(t) {
 
 function attachGizmo()
 {
+  if (group)
+  {
+    for (const b of $('editBody').querySelectorAll('[data-tool]'))
+      b.disabled = false;
+
+    if (editTool === 'view' || placing || rulePathPick)
+      return void gizmo.detach();
+
+    gizmo.setMode(editTool);
+    gizmo.setSpace(editSpace);
+    gizmo.showX = gizmo.showY = gizmo.showZ = true;
+    gizmo.attach(editProxy);
+
+    return showCorners();
+  }
+
   const tools = sel && !sel.fixed ? editTools(sel) : [];
 
   for (const b of $('editBody').querySelectorAll('[data-tool]'))
@@ -561,6 +639,8 @@ function select(marker)
   $('info').hidden = true;
   editHovered = null;
   sel = null;
+  group = null;
+  groupOutlines(null);
   gizmo.detach();
   editProxy.removeFromParent();
 
@@ -573,7 +653,7 @@ function select(marker)
     sel = {
       o,
       it,
-      fixed: o.userData.path ? `It starts where its path ${it.model} starts. Move the path in Events mode to move it.` : null,
+      fixed: o.userData.path ? `It starts where its path ${o.userData.path.name} starts. Move the path in Events mode to move it.` : null,
       pathNode: it.pathNodes?.[0]
     };
 
@@ -594,6 +674,291 @@ function select(marker)
   attachGizmo();
   boxAround(selBox, sel?.o);
   boxAround(hoverBox, null);
+}
+
+// One outline per group member.
+const groupBoxes = [];
+
+function groupOutlines(objs)
+{
+  for (const b of groupBoxes.splice(0))
+  {
+    b.removeFromParent();
+    b.geometry.dispose();
+  }
+
+  for (const o of objs ?? [])
+  {
+    const b = new THREE.BoxHelper(o, 0xe8b84a);
+
+    scene.add(b);
+    groupBoxes.push(b);
+  }
+}
+
+// Where a member turns about in Local mode, and counts toward the group's centre: a path's mean point, a zone's footprint centre, a unit on a path its start.
+function memberCentre(o, it)
+{
+  if (it.points)
+    return it.points.reduce((s, p) => s.add(new THREE.Vector3(...p)), new THREE.Vector3()).divideScalar(it.points.length);
+
+  if (it.type === 6)
+    return new THREE.Vector3(...it.pos).add(zoneHalf(it));
+
+  return new THREE.Vector3(...(o.userData.path ? pathStart(o.userData.path) : it.pos));
+}
+
+// Selects objs as a group (one or none is a plain selection). Units on a path and path events ride their path, and music zones move with their
+// partner, so those stay put in a group.
+function selectGroup(objs)
+{
+  const list = [...new Set(objs.filter(Boolean).map(musicOuter))];
+
+  if (list.length < 2)
+    return select(list[0] ?? null);
+
+  select(null);
+
+  const members = list.map((o) => {
+    const it = editItemOf(o);
+
+    return {
+      o,
+      it,
+      skip: !!o.userData.path || !!it.pathNodes || !!musicPartner(it) || isMusicZone(it),
+      base: {
+        pos: it.pos.slice(),
+        rot: it.rot?.slice(),
+        scale: it.scale?.slice(),
+        size: it.size?.slice(),
+        points: it.points?.map((p) => p.slice()),
+        q: new THREE.Quaternion().setFromRotationMatrix(it.rot ? placementRotation(it.rot) : new THREE.Matrix4()),
+        mq: o.quaternion.clone(),
+        ms: o.scale.clone(),
+        c: memberCentre(o, it)
+      }
+    };
+  });
+
+  const pivot = members.reduce((s, m) => s.add(m.base.c), new THREE.Vector3()).divideScalar(members.length);
+
+  group = { members, pivot };
+  root.add(editProxy);
+  editProxy.position.copy(pivot);
+  editProxy.quaternion.identity();
+  editProxy.scale.set(1, 1, 1);
+  groupOutlines(list);
+  syncSelPanel();
+  attachGizmo();
+}
+
+// Shift + drag boxes a selection: every item of this edit mode whose middle is inside the box joins it. It is registered after the
+// corner listeners, so a Shift drag of a path point still moves the point.
+let marquee = null;
+const _marqueeBox = new THREE.Box3();
+const _marqueeAt = new THREE.Vector3();
+
+function marqueeHits(x0, y0, x1, y1)
+{
+  const r = canvas.getBoundingClientRect();
+
+  return editTargets().filter((o) => {
+    const p = _marqueeBox.setFromObject(o).getCenter(_marqueeAt).project(camera);
+    const x = r.left + ((p.x + 1) / 2) * r.width;
+    const y = r.top + ((1 - p.y) / 2) * r.height;
+
+    return editItemOf(o) && p.z < 1 && x >= x0 && x <= x1 && y >= y0 && y <= y1;
+  });
+}
+
+function marqueeStart(e)
+{
+  if (e.button !== 0 || !e.shiftKey || !pickMode() || placing || rulePathPick || objPick || gizmo.axis)
+    return;
+
+  marquee = { x: e.clientX, y: e.clientY, box: null };
+  controls.enabled = false;
+}
+
+function marqueeMove(e)
+{
+  if (!marquee || (!marquee.box && Math.hypot(e.clientX - marquee.x, e.clientY - marquee.y) <= 4))
+    return;
+
+  marquee.box ??= document.body.appendChild(elem('div', { id: 'marquee' }));
+
+  Object.assign(marquee.box.style, {
+    left: `${Math.min(marquee.x, e.clientX)}px`,
+    top: `${Math.min(marquee.y, e.clientY)}px`,
+    width: `${Math.abs(e.clientX - marquee.x)}px`,
+    height: `${Math.abs(e.clientY - marquee.y)}px`
+  });
+}
+
+function marqueeEnd(e)
+{
+  if (!marquee)
+    return;
+
+  const { x, y, box } = marquee;
+
+  marquee = null;
+  controls.enabled = true;
+
+  if (!box)
+    return;
+
+  box.remove();
+
+  const now = group ? group.members.map((m) => m.o) : (sel ? [sel.o] : []);
+
+  selectGroup([...now, ...marqueeHits(Math.min(x, e.clientX), Math.min(y, e.clientY), Math.max(x, e.clientX), Math.max(y, e.clientY))]);
+}
+
+// Shift+click: adds the item to the selection, or takes it out.
+function toggleInGroup(hit)
+{
+  const o = musicOuter(hit);
+  const now = group ? group.members.map((m) => m.o) : (sel ? [sel.o] : []);
+
+  selectGroup(now.includes(o) ? now.filter((x) => x !== o) : [...now, o]);
+}
+
+// A unit on a path, or a path: it and every path of its route.
+async function selectRoute(o)
+{
+  const it = editItemOf(o);
+  const path = o.userData.path ?? it;
+  const dv = await rom.read(selected + '/dat');
+  const items = parseDAT(dv).items;
+  const start = items.find((x) => x.type === 3 && x.index === path.index);
+
+  if (!start)
+    return;
+
+  const pieces = new Set([...splineRoute(dv, items, start).pieces].map((p) => p.index));
+
+  // Only the pieces the marker filter shows.
+  selectGroup([o, ...visibleMarkers().filter((m) => m.userData.item?.type === 3 && pieces.has(m.userData.item.index) && !m.userData.item.pathEvent)]);
+}
+
+// The gizmo's change applied to every member from where it was: Global moves, turns and scales them about the group's centre, Local each
+// about its own (a path about its mean point), turning in its own frame.
+function groupChange()
+{
+  const p = editProxy;
+  const local = editSpace === 'local';
+  const mode = gizmo.mode;
+  const dp = p.position.clone().sub(group.pivot);
+  const k = p.scale.toArray();
+
+  for (const m of group.members.filter((x) => !x.skip))
+  {
+    const { o, it, base } = m;
+    const about = local ? base.c : group.pivot;
+    const turns = mode === 'rotate' && editTools(m).includes('rotate');
+    const scales = mode === 'scale' && editTools(m).includes('scale');
+
+    const move = (v) => {
+      const w = new THREE.Vector3(...v).sub(about);
+
+      if (mode === 'rotate')
+        w.applyQuaternion(local ? _eq.copy(base.q).multiply(p.quaternion).multiply(base.q.clone().invert()) : p.quaternion);
+
+      if (mode === 'scale')
+        w.multiply(p.scale);
+
+      return w.add(about).add(dp).toArray();
+    };
+
+    const q = local ? base.q.clone().multiply(p.quaternion) : p.quaternion.clone().multiply(base.q);
+
+    if (it.rot && turns)
+    {
+      const e = new THREE.Euler().setFromQuaternion(q, 'ZYX');
+
+      it.rot = [e.x, e.y, e.z].map((r) => THREE.MathUtils.radToDeg(r));
+    }
+
+    if (base.scale && scales && k.some((v) => v !== 1))
+      it.scale = (base.scale[0] ? base.scale : [0.25, 0.25, 0.25]).map((v, a) => v * k[a]);
+
+    if (base.size && scales)
+      it.size = base.size.map((v, a) => v * k[a]);
+
+    if (base.points)
+      it.points = base.points.map(move);
+
+    if (it.type === 6)
+    {
+      const c = new THREE.Vector3(...move(base.c.toArray())).sub(zoneHalf(it));
+
+      it.pos = [c.x, base.pos[1], c.z];
+    }
+    else
+      it.pos = move(base.pos);
+
+    redrawRoam(o, it);
+
+    if (o.userData.compose)
+      o.userData.compose();
+    else if (it.type === 6)
+      drapeZone(o, it);
+    else
+    {
+      o.position.set(...it.pos);
+
+      // A path's drawn line turns and scales with it; a marker with a facing turns only when it may.
+      if (base.points && mode === 'rotate')
+        o.quaternion.copy(local ? _eq.copy(base.q).multiply(p.quaternion).multiply(base.q.clone().invert()) : p.quaternion).multiply(base.mq);
+      else if (it.rot && turns)
+        o.quaternion.copy(q).multiply(base.q.clone().invert()).multiply(base.mq);
+
+      if (base.points && mode === 'scale')
+        o.scale.copy(base.ms).multiply(p.scale);
+    }
+
+    if (it.type === 3)
+      root.traverse((h) => h.userData.path === it && h.userData.compose());
+  }
+
+  for (const b of groupBoxes)
+    b.update();
+
+  hud();
+}
+
+// Writes every moved member to the DAT in one step (positions first: a path's points are stored relative to its position), then reselects the group.
+async function commitGroup()
+{
+  const moved = group.members.filter((m) => !m.skip);
+  const keys = group.members.map((m) => [m.it.type, m.it.index, !!m.o.userData.placedItem]);
+
+  await editAsset(selected + '/dat', (bytes) => {
+    const dv = dvOf(bytes);
+
+    for (const { it } of moved)
+    {
+      const put = (off, v) => v.forEach((x, a) => dv.setFloat32(it.offset + off + a * 4, x));
+
+      put(0x10, it.pos);
+
+      if (it.rot)
+        put(0x1C, it.rot);
+
+      if (it.type === 0 && it.scale[0])
+        put(0x28, it.scale);
+
+      if (it.size)
+        put(0x28, it.size);
+    }
+
+    return moved.filter((m) => m.it.points).reduce((b, { it }) => splineSetPoints(b, it, it.points), bytes);
+  }, `Move ${moved.length} items`);
+
+  select(null);
+  await reloadLevel(selected);
+  selectGroup(keys.map(([type, index, placed]) => editObjects().findLast(([o, x]) => x.type === type && x.index === index && !x.pathEvent && !!o.userData.placedItem === placed)?.[0]));
 }
 
 // A zone's gizmo sits at its footprint centre (pos + R * size / 2 over X/Z), so moving, rotating and scaling all pivot there.
@@ -913,9 +1278,9 @@ async function commitSel(target = sel)
 const SHOT_LINKS = 'mod/camera_shots.txt';
 
 // The selected item again after its level reloads (an edit can move or grow its record).
-async function reselect(type, index)
+async function reselect(type, index, keepCaches = false)
 {
-  await reloadLevel(selected);
+  await reloadLevel(selected, keepCaches);
   select(editObjects().findLast(([, x]) => x.type === type && x.index === index && !x.pathEvent)?.[0] ?? null);
 }
 
@@ -947,8 +1312,10 @@ function selectNamed(name)
   const find = () => editObjects().find(([, x]) => x.name === name)?.[0];
   let o = find();
 
-  if (o && isUnit(editItemOf(o)) && editMode !== 'objects') {
-    setEditMode('objects');
+  const mode = o && (isUnit(editItemOf(o)) ? 'objects' : (isPathItem(editItemOf(o)) ? 'paths' : null));
+
+  if (mode && editMode !== mode) {
+    setEditMode(mode);
     o = find();
   }
 
@@ -962,14 +1329,131 @@ function selectNamed(name)
   select(o);
 }
 
+// Dragging a number field up or down changes it by perPx a pixel (a tenth of that with Shift), calling set as it goes and done on release.
+// A click that does not move focuses the field for typing.
+function dragNumber(inp, perPx, set, done)
+{
+  inp.classList.add('dragNumber');
+
+  inp.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || document.activeElement === inp)
+      return;
+
+    e.preventDefault();
+    inp.setPointerCapture(e.pointerId);
+
+    const y0 = e.clientY;
+    const v0 = parseFloat(inp.value) || 0;
+    let moved = false;
+
+    const move = (m) => {
+      const dy = y0 - m.clientY;
+
+      moved ||= Math.abs(dy) > 2;
+
+      if (!moved)
+        return;
+
+      const v = +(v0 + dy * perPx * (m.shiftKey ? 0.1 : 1)).toFixed(3);
+
+      inp.value = v;
+      set(v);
+    };
+
+    const up = () => {
+      inp.removeEventListener('pointermove', move);
+      inp.removeEventListener('pointerup', up);
+
+      if (moved)
+        done();
+      else
+        inp.focus();
+    };
+
+    inp.addEventListener('pointermove', move);
+    inp.addEventListener('pointerup', up);
+  });
+}
+
+// The Markers panel's find field lists every shown level object whose name holds the text (kinds toggled off there are left out);
+// picking one selects it in its edit mode and frames it.
+function findByName()
+{
+
+  const q = $('legendFind').value.trim().toLowerCase();
+  const seen = new Set();
+
+  const shown = (o) => {
+    for (; o; o = o.parent)
+      if (!o.visible)
+        return false;
+
+    return true;
+  };
+
+  const found = q ? editObjects().filter(([o]) => shown(o)).filter(([, x]) => {
+    const key = `${x.type}:${x.index}:${!!x.pathEvent}`;
+    const hit = !seen.has(key) && (x.name || x.label || '').toLowerCase().includes(q);
+
+    seen.add(key);
+
+    return hit;
+  }) : [];
+
+  $('legendFound').replaceChildren(...found.slice(0, 30).map(([o, x]) => {
+    const info = o.userData.placedItem ? null : TYPES[legendKindOf(markerKind(x))];
+    const b = elem('button', { title: info?.tip ?? '' });
+
+    b.innerHTML = `${info ? icon(info) : '<span></span>'}<span></span><em></em>`;
+    b.children[1].textContent = x.name || x.label;
+    b.children[2].textContent = info?.label ?? x.model ?? 'Object';
+
+    b.onclick = () => {
+      const mode = o.userData.placedItem ? 'objects' : (isPathItem(x) ? 'paths' : 'events');
+
+      if (editMode !== mode)
+        setEditMode(mode);
+
+      lastPlaced = null;
+      select(o);
+      frameObject(o);
+    };
+
+    return b;
+  }));
+
+  $('legendFound').hidden = !found.length;
+}
+
+$('legendFind').oninput = findByName;
+
 function syncSelPanel()
 {
   syncHelp();
 
+  if (group)
+  {
+    const still = group.members.filter((m) => m.skip).length;
+
+    $('selInfo').textContent = `${group.members.length} selected`;
+
+    $('selFields').replaceChildren(...(still ? [elem('small', {
+      className: 'dim',
+      textContent: `${still} of them move with their path or partner, not on their own.`
+    })] : []));
+
+    $('linksPanel').hidden = true;
+    $('btnDup').disabled = !group.members.some(canDuplicate);
+    $('btnDel').disabled = !group.members.some(canDeleteMember);
+    hud();
+
+    return;
+  }
+
   const it = sel?.it;
 
   $('selInfo').textContent = !sel
-    ? `Click ${editMode === 'objects' ? 'an object' : 'an event marker'} to select it`
+    ? `Click ${{ objects: 'an object', paths: 'a path' }[editMode] ?? 'an event marker'} to select it`
     : `${it.name || '(unnamed)'}: ${sel.fixed ? SUBTYPES[it.sub] : (it.type === 0 && it.model ? it.model : TYPES[markerKind(it)]?.label ?? 'item')}`;
 
   const f = $('selFields');
@@ -1025,13 +1509,14 @@ function syncSelPanel()
       const row = elem('label', { className: 'field' }, elem('span', { textContent: label }));
 
       it[key].forEach((v, a) => {
-        const inp = elem('input', { type: 'number', step: 'any', value: +v.toFixed(3), title: 'XYZ'[a] });
+        const inp = elem('input', {
+          type: 'number',
+          step: 'any',
+          value: +v.toFixed(3),
+          title: `${'XYZ'[a]}: type a value, or drag up and down (Shift for fine steps)`
+        });
 
-        inp.onchange = () => {
-          const n = parseFloat(inp.value);
-
-          if (!Number.isFinite(n))
-            return;
+        const set = (n) => {
 
           const d = key === 'pos' ? n - it.pos[a] : 0;
 
@@ -1044,9 +1529,19 @@ function syncSelPanel()
 
           itemToProxy();
           showItemChange();
+        };
+
+        inp.onchange = () => {
+          const n = parseFloat(inp.value);
+
+          if (!Number.isFinite(n))
+            return;
+
+          set(n);
           commitSel();
         };
 
+        dragNumber(inp, { pos: 0.1, rot: 1, scale: 0.01, size: 0.1 }[key], set, () => commitSel());
         row.append(inp);
       });
 
@@ -1059,12 +1554,12 @@ function syncSelPanel()
   if (sel && editMode === 'events' && markerKind(it) === 'troam')
     f.append(roamGroundNote(it));
 
-  const ruleKind = !sel ? null : (editMode === 'events' && it.type === 7 && it.pathEvent ? 'path' : (editMode === 'events' && it.type === 7 && it.onEnter ? 'area' : (editMode === 'objects' && isUnit(it) ? 'unit' : null)));
+  const ruleKind = !sel ? null : (editMode === 'paths' && it.type === 7 && it.pathEvent ? 'path' : (editMode === 'events' && it.type === 7 && it.onEnter ? 'area' : (editMode === 'objects' && isUnit(it) ? 'unit' : null)));
 
   // The object's level events, when it appears and what destroying it brings in sit in their own window beside this panel, while its
   // button is on; not while placing or for what was just placed (placing selects it), only for an object picked by hand.
   const links = $('linksPanel');
-  const eventsMode = editMode === 'objects' || editMode === 'events';
+  const eventsMode = pickMode();
   const linked = linksOn && !levelEventsOn && sel && !sel.pathNode && eventsMode && !placing && !isLastPlaced(it);
 
   links.replaceChildren();
@@ -1096,7 +1591,7 @@ function syncSelPanel()
     f.append(sideRow(it));
 
   if (sel && editMode === 'events' && it.type === 0 && it.sub === 0x27)
-    f.append(npcPathRow(it, 'None (stays put)'));
+    f.append(wingmanCraftRow(it), npcPathRow(it, 'None (stays put)'));
 
   if (sel && editMode === 'objects' && it.type === 0 && UNITS_NEED_PATH.has(it.sub) && !UNITS_OWN_PATH.has(it.sub))
     f.append(npcPathRow(it));
@@ -1109,13 +1604,13 @@ function syncSelPanel()
   if (sel && editMode === 'events' && musicRegion)
     f.append(musicPanel(musicRegion));
 
-  if (sel && editMode === 'events' && eventHelpUrl(it))
+  if (sel && markerMode() && eventHelpUrl(it))
     $('selInfo').append(' ', eventHelpLink(it));
 
-  if (sel && editMode === 'events' && isFlightPath(it) && !sel.pathNode)
-    f.append(pathLoopRow(it), pathAttackRow(it), pathAddEventRow(it));
+  if (sel && editMode === 'paths' && isFlightPath(it) && !sel.pathNode)
+    f.append(pathAttackRow(it), pathAddEventRow(it), pathThenBox(it));
 
-  $('btnDup').disabled = !sel || !!sel.fixed || !!it.pathEvent;
+  $('btnDup').disabled = !sel || !!sel.fixed;
   $('btnDel').disabled = !sel || !canDelete(it);
 
   $('btnObjectives').hidden = !modLevelOf(selected);
@@ -1142,16 +1637,170 @@ function duplicateSel()
 {
   const it = sel.it.musicRegion ?? sel.it;
 
+  if (it.pathEvent)
+    return placePathEvent(it, null, 'Duplicate path event');
+
   addItem(it, [it.pos[0] + 4, it.pos[1], it.pos[2]]);
 }
 
-$('btnDup').onclick = () => sel && !sel.fixed && !sel.it.pathEvent && duplicateSel();
-$('btnDel').onclick = () => sel && canDelete(sel.it) && deleteItem(sel.it);
+// The path event Ctrl+C copied, as its record, to paste onto any path (in any level).
+let pathEventClip = null;
+
+const pathEventRecord = (bytes, index) => {
+
+  const dv = dvOf(bytes);
+  const t = parseDAT(dv).items.find((x) => x.type === 7 && x.index === index);
+
+  return u8(bytes).slice(t.offset, t.offset + dv.getUint32(t.offset + 8));
+};
+
+async function copyPathEvent(it)
+{
+  pathEventClip = pathEventRecord(u8(await rom.read(selected + '/dat')), it.index);
+}
+
+const canPasteEvent = () => !!pathEventClip && !!sel && !sel.fixed && (isFlightPath(sel.it) || !!sel.it.pathEvent);
+
+// Where a new event goes on it: half way along a path, or a little past an event on its path (before it, at the path's end).
+function pathEventSpot(items, it)
+{
+  if (!it.pathEvent)
+    return [items.find((x) => x.type === 3 && x.index === it.index), 0.5];
+
+  const path = items.find((x) => x.type === 3 && x.events?.some((e) => e.trigger === it.index));
+  const at = path.events.find((e) => e.trigger === it.index).at;
+
+  return [path, at > 0.95 ? at - 0.05 : at + 0.05];
+}
+
+// Adds record (or a copy of the event it, with every value and condition kept) at it's spot and selects the new event.
+async function placePathEvent(it, record, label)
+{
+  const dir = selected;
+  let index = -1;
+
+  await editAsset(dir + '/dat', (bytes) => {
+    const [path, at] = pathEventSpot(parseDAT(dvOf(bytes)).items, it);
+    const out = splineAddEvent(bytes, path, at, record ?? pathEventRecord(bytes, it.index));
+
+    index = parseDAT(dvOf(out)).items.filter((x) => x.type === 7).at(-1).index;
+
+    return out;
+  }, `${label}: ${it.name || 'event'}`);
+
+  await reloadLevel(dir);
+  select(editObjects().find(([, x]) => x.type === 7 && x.index === index)?.[0] ?? null);
+}
+
+const canDuplicate = (m) => !m.it.pathEvent;
+const canDeleteMember = (m) => canDelete(m.it) && !m.it.pathEvent;
+
+// A record's body (past its header, which a rebuild rewrites) finds its item again after an edit renumbers or moves the rest.
+const recordKey = (dv, it) => it.type + ':' + u8(dv).subarray(it.offset + 0x10, it.offset + dv.getUint32(it.offset + 8)).join();
+
+// Runs fn on each kept member in turn, then done, as one undo step, finding each again since every edit reloads the level.
+async function eachGroupItem(members, keep, label, fn, done = async () => {})
+{
+  const dir = selected;
+  const kept = members.filter(keep).map((m) => [m.it.type, m.it.index]);
+
+  // A field edit can resize a record without reloading the level, so the scene's offsets are made current first.
+  select(null);
+  await reloadLevel(dir);
+
+  const dv = await rom.read(dir + '/dat');
+  const scene = editObjects().map(([, x]) => x).filter((x) => !x.pathEvent && x.offset != null);
+  const keys = kept.map(([t, i]) => scene.find((x) => x.type === t && x.index === i)).filter(Boolean).map((it) => recordKey(dv, it));
+
+  await historyGroup(`${label} ${keys.length} items`, async () => {
+    for (const key of keys)
+    {
+      const now = await rom.read(dir + '/dat');
+      const it = editObjects().map(([, x]) => x).find((x) => !x.pathEvent && x.offset != null && recordKey(now, x) === key);
+
+      if (it)
+        await fn(it);
+    }
+
+    await done();
+  });
+}
+
+// Units go before paths, so a path the group's own units fly is free to go.
+function deleteGroup()
+{
+  group.members.sort((a, b) => (a.it.type === 3) - (b.it.type === 3));
+
+  return eachGroupItem(group.members, canDeleteMember, 'Delete', deleteItem);
+}
+
+// Points a copy's path, and a copied path's continuations, at the copies of the group's paths.
+function relinkCopy(bytes, type, index, renamed)
+{
+  const find = () => parseDAT(dvOf(bytes)).items.find((x) => x.type === type && x.index === index);
+  const path = npcPathField(find()) ? npcPathGet(dvOf(bytes), find()) : '';
+
+  if (renamed.has(path))
+    bytes = npcSetPath(bytes, find(), renamed.get(path));
+
+  if (type !== 3)
+    return bytes;
+
+  for (const f of PATH_LINK_FIELDS)
+  {
+    const names = nameListGet(dvOf(bytes), find(), f);
+
+    if (names.some((n) => renamed.has(n)))
+      bytes = nameListSet(bytes, find(), f, names.map((n) => renamed.get(n) ?? n));
+  }
+
+  return bytes;
+}
+
+// Copies each member offset away (4 units along X by default) and selects the copies. Copied paths get names of their own, and a copied
+// unit flies, and a copied path continues into, the copies of the group's paths, so fighters and their routes copy as a set.
+async function duplicateGroup(offset = [4, 0, 0], members = group.members)
+{
+  const dir = selected;
+  const copies = [];
+  const renamed = new Map();
+
+  await eachGroupItem(members, canDuplicate, 'Duplicate', async (it) => {
+    await addItem(it.musicRegion ?? it, it.pos.map((v, a) => v + offset[a]));
+
+    const newest = (b) => parseDAT(dvOf(b)).items.filter((x) => x.type === it.type).reduce((a, x) => (a && a.index >= x.index ? a : x), null);
+    const bytes = u8(await rom.read(dir + '/dat'));
+    const copy = newest(bytes);
+
+    copies.push([copy.type, copy.index]);
+
+    if (it.type !== 3 || !it.name)
+      return;
+
+    const name = copy.name === it.name ? uniqueName(bytes, it.name) : copy.name;
+
+    renamed.set(it.name, name);
+
+    if (name !== copy.name)
+      await editAsset(dir + '/dat', (b) => datNameItem(b, newest(b), name));
+  }, async () => {
+    if (renamed.size)
+      await editAsset(dir + '/dat', (b) => copies.reduce((out, [type, index]) => relinkCopy(out, type, index, renamed), b));
+  });
+
+  await reloadLevel(dir);
+  selectGroup(editObjects().filter(([, x]) => !x.pathEvent && copies.some(([t, i]) => t === x.type && i === x.index)).map(([o]) => o));
+
+  return copies;
+}
+
+$('btnDup').onclick = () => (group ? duplicateGroup() : sel && !sel.fixed && duplicateSel());
+$('btnDel').onclick = () => (group ? deleteGroup() : sel && canDelete(sel.it) && deleteItem(sel.it));
 
 // Left clicks in Objects / Events mode select (or place) instead of opening the info card.
 function editClick(e)
 {
-  if (editMode !== 'objects' && editMode !== 'events')
+  if (!pickMode())
     return false;
 
   // A click on the same spot again steps through what is under it, even where the selection's move handle sits (a click is no drag).
@@ -1184,7 +1833,7 @@ function editClick(e)
     if (path)
       return placeEnemy(placing, null, path), true;
 
-    if (placingFlyer())
+    if (placingInAir())
     {
       const p = placePoint(e);
 
@@ -1205,15 +1854,37 @@ function editClick(e)
     return true;
   }
 
-  // Clicking the same spot again steps to the next thing under it, in either edit mode, switching to that mode.
-  const all = again ? editHitsAll(e) : [];
+  if (e.shiftKey)
+  {
+    const o = editHit(e);
+
+    if (o)
+      toggleInGroup(o);
+
+    return true;
+  }
+
+  // A second click on a unit on a path, or on a path, soon after the first selects its whole route.
+  const quick = again && performance.now() - lastEditClick[2] < DOUBLE_CLICK_MS;
+
+  if (quick && (sel.o.userData.path || (sel.it.type === 3 && sel.it.points)))
+  {
+    lastEditClick = null;
+    selectRoute(sel.o);
+
+    return true;
+  }
+
+  // Clicking the same spot again steps to the next thing under it (only paths in Paths mode), switching to its mode.
+  const own = editMode === 'paths';
+  const all = again ? editHitsAll(e).filter((h) => !own || h.mode === 'paths') : [];
   const at = all.findIndex((h) => h.o === sel?.o);
 
-  // Nothing of this mode under the cursor: the nearest thing of the other one, in its mode.
-  const next = (at >= 0 && all.length > 1 ? all[(at + 1) % all.length] : null) ?? (editHit(e) ? null : editHitsAll(e)[0]);
+  // Nothing of this mode under the cursor: the nearest thing of another one, in its mode.
+  const next = (at >= 0 && all.length > 1 ? all[(at + 1) % all.length] : null) ?? (editHit(e) || own ? null : editHitsAll(e)[0]);
   const hit = next?.o ?? editHit(e);
 
-  lastEditClick = [e.clientX, e.clientY];
+  lastEditClick = [e.clientX, e.clientY, performance.now()];
 
   // Clicking off an object also closes its event window (another object's click closes it in syncSelPanel).
   if (!hit && rulesPanelFocus?.it)
@@ -1229,14 +1900,15 @@ function editClick(e)
 }
 
 let lastEditClick = null;
+const DOUBLE_CLICK_MS = 400;
 
-const EDIT_MODES = ['objects', 'events', 'terrain'];
+const EDIT_MODES = ['objects', 'events', 'paths', 'terrain'];
 
 // F: frames what is selected in the level or cutscene editor from the current viewing angle. Returns whether there was something to frame.
 function focusSelected()
 {
   const tr = cutEditing && cut?.file ? cutTrack : null;
-  const o = tr ? (tr.actor != null ? cut.nodes[tr.actor] : tr.holder ?? editProxy) : ((editMode === 'objects' || editMode === 'events') && sel?.o);
+  const o = tr ? (tr.actor != null ? cut.nodes[tr.actor] : tr.holder ?? editProxy) : pickMode() && (group?.members.map((m) => m.o) ?? sel?.o);
 
   if (!o)
     return false;
@@ -1244,18 +1916,23 @@ function focusSelected()
   if (tr && $('cutCam').checked)
     cutFreeView();
 
-  frameObject(o);
+  frameObject(...[o].flat());
 
   return true;
 }
 
-// Moves the camera to fit o from the current viewing angle.
-function frameObject(o)
+// Moves the camera to fit objs from the current viewing angle.
+function frameObject(...objs)
 {
-  o.updateWorldMatrix(true, true);
+  const box = new THREE.Box3();
 
-  const box = new THREE.Box3().setFromObject(o);
-  const sphere = box.isEmpty() ? new THREE.Sphere(o.getWorldPosition(new THREE.Vector3()), 0.5) : box.getBoundingSphere(new THREE.Sphere());
+  for (const o of objs)
+  {
+    o.updateWorldMatrix(true, true);
+    box.expandByObject(o);
+  }
+
+  const sphere = box.isEmpty() ? new THREE.Sphere(objs[0].getWorldPosition(new THREE.Vector3()), 0.5) : box.getBoundingSphere(new THREE.Sphere());
   const away = camera.position.clone().sub(controls.target).normalize();
   const reach = Math.max(sphere.radius, 0.3) / Math.sin(THREE.MathUtils.degToRad(camera.fov) / 2);
 
@@ -1282,7 +1959,7 @@ function editKey(e)
   if (editMode && e.code === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey)
   {
     e.preventDefault();
-    setEditMode(EDIT_MODES[(EDIT_MODES.indexOf(editMode) + (e.shiftKey ? 2 : 1)) % 3]);
+    setEditMode(EDIT_MODES[(EDIT_MODES.indexOf(editMode) + (e.shiftKey ? EDIT_MODES.length - 1 : 1)) % EDIT_MODES.length]);
 
     return true;
   }
@@ -1290,20 +1967,30 @@ function editKey(e)
   if (editMode === 'terrain')
     return sculptActive() && sculptKey(e);
 
-  if (editMode !== 'objects' && editMode !== 'events')
+  if (!pickMode())
     return false;
 
   if (TOOL_KEYS[e.code] && !rmbHeld && !e.ctrlKey && !e.metaKey && !e.altKey)
     setTool(TOOL_KEYS[e.code]);
   else if (e.code === 'KeyX' && !e.ctrlKey && !e.metaKey)
     setEditSpace(editSpace === 'world' ? 'local' : 'world');
+  else if (DELETE_KEYS.has(e.key) && group)
+    deleteGroup();
   else if (DELETE_KEYS.has(e.key) && sel && canDelete(sel.it))
     deleteItem(sel.it);
-  else if (e.code === 'KeyD' && (e.ctrlKey || e.metaKey) && sel && !sel.fixed && !sel.it.pathEvent)
+  else if (e.code === 'KeyD' && (e.ctrlKey || e.metaKey) && (group || (sel && !sel.fixed)))
   {
     e.preventDefault();
-    duplicateSel();
+
+    if (group)
+      duplicateGroup();
+    else
+      duplicateSel();
   }
+  else if (e.code === 'KeyC' && (e.ctrlKey || e.metaKey) && sel?.it.pathEvent)
+    copyPathEvent(sel.it);
+  else if (e.code === 'KeyV' && (e.ctrlKey || e.metaKey) && canPasteEvent())
+    placePathEvent(sel.it, pathEventClip, 'Paste path event');
   else if (e.code === 'Escape') {
     if (rulePathPick)
       return stopRulePathPick(), true;
@@ -1331,7 +2018,8 @@ const _cw = new THREE.Vector3();
 // Constant on-screen size: about 1.2% of the distance to the camera.
 const sizeCorners = () => [
   ...corners,
-  ...(flightArea?.handles ?? [])
+  ...(flightArea?.handles ?? []),
+  ...routeArrows
 ].forEach((h) => h.scale.setScalar(camera.position.distanceTo(h.getWorldPosition(_cw)) * 0.012));
 let corners = [];
 let cornerDrag = null;
@@ -1348,6 +2036,29 @@ function cornerPoint(it, cu, cv)
 // A selected path gets a handle per control point: drag moves it over the ground, Shift+drag changes its height, Ctrl+click adds a
 // point after it, Alt+click deletes it.
 const pathPointMat = new THREE.MeshBasicMaterial({ color: 0x4ac0e8, depthTest: false, transparent: true });
+const handleHoverMat = new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, transparent: true });
+let hoverHandle = null;
+
+// Lights the path point or zone corner handle under the cursor; true when there is one.
+function hoverCorner(e)
+{
+
+  const h = (corners.length && !e.buttons && pick(e, corners)?.object) || null;
+
+  if (h !== hoverHandle) {
+    if (hoverHandle)
+      hoverHandle.material = hoverHandle.userData.mat;
+
+    hoverHandle = h;
+
+    if (h) {
+      h.userData.mat = h.material;
+      h.material = handleHoverMat;
+    }
+  }
+
+  return !!h;
+}
 
 function showCorners()
 {
@@ -1355,8 +2066,10 @@ function showCorners()
     c.removeFromParent();
 
   corners = [];
+  hoverHandle = null;
+  showRoute();
 
-  if (sel && editMode === 'events' && sel.it.type === 3 && sel.it.sub === 3 && sel.it.points?.length >= 4 && !sel.pathNode)
+  if (sel && editMode === 'paths' && sel.it.type === 3 && sel.it.sub === 3 && sel.it.points?.length >= 4 && !sel.pathNode)
   {
     sel.it.points.forEach((p, k) => {
       const h = new THREE.Mesh(cornerGeo, pathPointMat);
@@ -1391,13 +2104,33 @@ function showCorners()
 
 // Capture-phase listeners run before the orbit controls and the gizmo, so a corner drag neither orbits nor reselects.
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0 || !corners.length)
+  // While a path or object is being picked for a field, the click belongs to that pick (rulePathClick).
+  if (e.button !== 0 || !corners.length || rulePathPick)
     return;
 
   const h = pick(e, corners);
 
+  // A click on another piece of the selected route selects that piece, as the route draws over everything stacked with it.
   if (!h)
-    return;
+  {
+    const piece = routeViz && pick(e, routeViz.children.filter((c) => c.userData.piece !== undefined && c.userData.piece !== sel.it.index));
+
+    if (!piece)
+      return;
+
+    e.stopImmediatePropagation();
+    e.preventDefault();
+
+    return select(editObjects().findLast(([, x]) => x.type === 3 && x.index === piece.object.userData.piece && !x.pathEvent)?.[0] ?? null);
+  }
+
+  if (h.object.userData.extend !== undefined)
+  {
+    e.stopImmediatePropagation();
+    e.preventDefault();
+
+    return extendPath(h.object.userData.extend);
+  }
 
   if (h.object.userData.pathPoint !== undefined && (e.ctrlKey || e.altKey))
   {
@@ -1426,7 +2159,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
   if (h.object.userData.pathPoint !== undefined)
   {
-    cornerDrag ={ point: h.object.userData.pathPoint, handle: h.object, vertical: e.shiftKey };
+    cornerDrag ={ point: h.object.userData.pathPoint, handle: h.object, vertical: e.shiftKey, from: sel.it.points[h.object.userData.pathPoint].slice() };
     controls.enabled = false;
     canvas.setPointerCapture(e.pointerId);
     e.stopImmediatePropagation();
@@ -1489,6 +2222,7 @@ canvas.addEventListener('pointermove', (e) => {
       p.set(l.x, p.y, l.z);
 
     it.points[c.point] = p.toArray();
+    redrawPathLine(o, it);
 
     return;
   }
@@ -1530,7 +2264,9 @@ canvas.addEventListener('pointerup', (e) => {
   if (c.point === undefined)
     return commitSel(c.it === sel.it ? sel : { o: c.o, it: c.it, base: sel.base });
 
-  const it = sel.it;
-
-  setPathPoints(it, it.points, `Move point ${c.point + 1}`);
+  movePathPoint(sel.it, c.point, c.from, `Move point ${c.point + 1}`);
 }, true);
+
+canvas.addEventListener('pointerdown', marqueeStart, true);
+addEventListener('pointermove', marqueeMove);
+addEventListener('pointerup', marqueeEnd, true);

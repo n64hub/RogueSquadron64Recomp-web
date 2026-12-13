@@ -89,7 +89,7 @@ static float terrain_dist_setting() {
 
 extern "C" int rs64_crawl_playing(void);
 
-// Cutscenes and the opening crawl keep the game's own view distance and fog per shot unless the player opts out (keepCutsceneDrawDistance;
+// Cutscenes, mission camera sequences and the opening crawl keep the game's own view distance and fog per shot unless the player opts out (keepCutsceneDrawDistance;
 // ROGUESQ_CINE_DRAW_DIST=0/1 overrides).
 static bool game_owns_view_setting()
 {
@@ -97,6 +97,93 @@ static bool game_owns_view_setting()
     static const int s_env = env_int("ROGUESQ_CINE_DRAW_DIST", -1);
 
     return (s_env >= 0) ? (s_env != 0) : rs64::video::keep_cutscene_draw_distance();
+}
+
+// Skip Intro: on for a boot target past the intro, or with the player's setting; ROGUESQ_SKIP_INTRO=0/1 overrides. Never under a cutscene: target, which plays through the boot intro call.
+extern "C" int rs64_skip_intro(void)
+{
+
+    static const std::string s_target = [] {
+
+        const char* target = env_str("ROGUESQ_BOOT_TARGET");
+
+        return std::string(target ? target : "");
+    }();
+
+    static const int s_env = env_int("ROGUESQ_SKIP_INTRO", -1);
+
+    if (s_target.rfind("cutscene:", 0) == 0) return 0;
+    if (s_env >= 0) return s_env != 0;
+
+    return (!s_target.empty() && s_target.rfind("demo:", 0) != 0) || rs64::video::skip_intro();
+}
+
+// The co-op client sets the flag "skip_any_cutscene" so it can follow the host's skip of a scene it has not seen.
+extern "C" int rs64_skip_any_cutscene(void) {
+    return rs64::video::skip_any_cutscene() || rs64::host::flag("skip_any_cutscene") != 0;
+}
+
+// Skip Any Cutscene in a mission camera sequence: an A, B or START press ends the sequence. Flag "mission_camera" is set while one runs and its skip is counted with the cutscene skips, so the co-op host's skip reaches the client as the cutscene ones do.
+static bool s_mission_camera_skipping = false;
+static bool s_mission_camera_ticked = false;
+static bool s_mission_camera_skip_held = true;
+static bool s_mission_camera_running = false;
+static float s_mission_camera_seconds = 0.0f;
+
+// Once a mission frame, where the pads are read: a frame with no camera tick since the last ends the sequence.
+extern "C" void rs64_mission_camera_skip_frame(uint16_t held_buttons)
+{
+
+    // A, B (fire) or START, as the cutscene skip takes.
+    const bool held = (held_buttons & 0xD000) != 0;
+    const bool pressed = held && !s_mission_camera_skip_held;
+
+    s_mission_camera_skip_held = held;
+
+    if (!s_mission_camera_ticked)
+    {
+        if (s_mission_camera_running)
+        {
+            rs64::host::set_flag("mission_camera", 0);
+        }
+
+        s_mission_camera_skipping = false;
+        s_mission_camera_running = false;
+        return;
+    }
+
+    s_mission_camera_ticked = false;
+
+    if (!s_mission_camera_running)
+    {
+        s_mission_camera_running = true;
+        s_mission_camera_seconds = 0.0f;
+        rs64::host::set_flag("mission_camera", 1);
+
+        fprintf(stderr, "[cutscene] mission camera sequence started (recording frame %u)\n", rs64_ls_mission_frame());
+    }
+
+    s_mission_camera_seconds += rs64_rate_scale() / 30.0f;
+
+    // Presses in the first second are a player still flying (A boosts) as the sequence cut in, not a skip.
+    constexpr float kSkipDelaySeconds = 1.0f;
+
+    if (pressed && s_mission_camera_seconds >= kSkipDelaySeconds && !s_mission_camera_skipping && rs64_skip_any_cutscene())
+    {
+        s_mission_camera_skipping = true;
+        rs64_state_count_cutscene_skip();
+
+        fprintf(stderr, "[cutscene] mission camera sequence skipped (recording frame %u)\n", rs64_ls_mission_frame());
+    }
+}
+
+// A camera item counts its hold down only while it drives the view, so a tick marks a running sequence.
+extern "C" int rs64_mission_camera_tick(void)
+{
+
+    s_mission_camera_ticked = true;
+
+    return s_mission_camera_skipping ? 1 : 0;
 }
 
 static float s_level_fog_frac = 0.9f;
@@ -112,7 +199,7 @@ extern "C" void rs64_level_fog_reach(int reach) {
 }
 
 static bool game_owns_view() {
-    return game_owns_view_setting() && (rs64_state_in_cinematic() || rs64_crawl_playing());
+    return game_owns_view_setting() && (rs64_state_in_cinematic() || rs64_crawl_playing() || s_mission_camera_running);
 }
 
 extern "C" float rs64_draw_dist(void)
@@ -140,6 +227,11 @@ extern "C" int rs64_terrain_tessellation(void)
     if (s_env > 0) return std::min(s_env, rs64::video::kTerrainTessellationMax);
 
     return rs64::video::terrain_tessellation();
+}
+
+extern "C" int rs64_demo_interpolating(void)
+{
+    return rs64::video::demo_interpolating() ? 1 : 0;
 }
 
 // The map pass drops land past the fog end, where the game draws no terrain and its sky sits below the map's horizon.
@@ -232,7 +324,7 @@ extern "C" void rs64_set_language(int lang)
     fprintf(stderr, "[lang] language %d chosen in the menu\n", lang);
 }
 
-// ROGUESQ_LOG_FOG=1: level, far-range base D and its bounds, fog start/end/color the game set, cutscene flag and our multipliers, on change.
+// ROGUESQ_LOG_FOG=1: recording frame, level, far-range base D and its bounds, fog start/end/color the game set, cutscene flag and our multipliers, on change.
 extern "C" void rs64_fog_probe(uint8_t* rdram)
 {
 
@@ -242,7 +334,7 @@ extern "C" void rs64_fog_probe(uint8_t* rdram)
 
     const uint32_t level = rw(rdram, 0x80130B70u);
     const uint32_t rgb = (rb(rdram, 0x8011A873u) << 16) | (rb(rdram, 0x8011A874u) << 8) | rb(rdram, 0x8011A875u);
-    const int cine = rs64_state_in_cinematic();
+    const int cine = rs64_state_in_cinematic() || s_mission_camera_running;
     const float cur[6] = { rf(rdram, 0x8009DEACu), rf(rdram, 0x80130C54u), rf(rdram, 0x80130C58u), rf(rdram, 0x8011A878u), rf(rdram, 0x8011A87Cu), rs64_draw_dist() * 1000.0f + rs64_terrain_dist() };
     static float s_last[6] = {};
     static uint32_t s_level = ~0u, s_rgb = ~0u;
@@ -255,8 +347,8 @@ extern "C" void rs64_fog_probe(uint8_t* rdram)
     s_rgb = rgb;
     s_cine = cine;
 
-    fprintf(stderr, "[fog] level=%u D=%.3f range=%.2f..%.2f fog=%.1f..%.1f rgb=%06X cine=%d dd=%.2f td=%.2f\n",
-            level, cur[0], cur[1], cur[2], cur[3], cur[4], rgb, cine, rs64_draw_dist(), rs64_terrain_dist());
+    fprintf(stderr, "[fog] frame=%u level=%u D=%.3f range=%.2f..%.2f fog=%.1f..%.1f rgb=%06X cine=%d dd=%.2f td=%.2f\n",
+            rs64_ls_mission_frame(), level, cur[0], cur[1], cur[2], cur[3], cur[4], rgb, cine, rs64_draw_dist(), rs64_terrain_dist());
     fflush(stderr);
 }
 
@@ -1215,6 +1307,15 @@ extern "C" float rs64_rate_scale(void) {
     return g_rate.scale;
 }
 
+// How far the worker's stack sits from its place in a HIGH RESOLUTION boot (entry sp 0x80166018), where RetroAchievements sets read it.
+extern "C" void rs64_worker_stack_entry(uint32_t sp)
+{
+
+    constexpr uint32_t kHiresEntrySp = 0x80166018u;
+
+    rs64::host::set_flag("worker_stack_delta", (int)(sp - kHiresEntrySp));
+}
+
 extern "C" int rs64_rate_tick(void) {
     return g_rate.tick ? 1 : 0;
 }
@@ -1324,7 +1425,9 @@ extern "C" float rs64_rate_frame(uint8_t* rdram, float dt)
     // A lockstep session runs at its recording's rate.
     const int ls_hz = rs64_ls_hz();
     const int hz = ls_hz > 0 ? ls_hz : rs64_logic_hz();
-    const bool on = hz > 30 && !rs64::ls::demo_active(rdram) && rs64::host::flag("ghost_mode") == 0;
+    // A demo's recorded input holds its gameplay at 30 fps; its opening cutscene reads none, so it runs at the mission rate.
+    const bool demo_play = rs64::ls::demo_active(rdram) && !rs64_state_in_cinematic();
+    const bool on = hz > 30 && !demo_play && rs64::host::flag("ghost_mode") == 0;
     const int sub = on ? s_sub : 1;
     const auto now = std::chrono::steady_clock::now();
     const float real = std::chrono::duration<float>(now - s_last).count();
@@ -1335,12 +1438,14 @@ extern "C" float rs64_rate_frame(uint8_t* rdram, float dt)
     // A smoothed interval plus the time it still owes keeps steps even and game time on real time.
     static float s_smooth = 0.0f;
     static float s_debt = 0.0f;
+    static bool s_keeping_up = true;
 
     if (sub > 1 && real > 0.0f && real <= 0.1f && !rs64_fixed_step())
     {
         s_smooth = s_smooth > 0.0f ? s_smooth + (real - s_smooth) * 0.1f : real;
+        s_keeping_up = rs64::rate::keeps_up(s_smooth, hz, s_keeping_up);
 
-        if (!rs64::rate::keeps_up(s_smooth, hz))
+        if (!s_keeping_up)
         {
             s_debt = 0.0f;
         }
@@ -1355,6 +1460,7 @@ extern "C" float rs64_rate_frame(uint8_t* rdram, float dt)
     {
         s_smooth = 0.0f;
         s_debt = 0.0f;
+        s_keeping_up = true;
     }
 
     dt = rs64_ls_rate_dt(dt);
@@ -1542,4 +1648,72 @@ extern "C" void rs64_mission_camera(uint8_t* rdram)
 extern "C" void rs64_scene_skipped(const char* flag)
 {
     rs64::host::set_flag(flag, rs64::host::flag(flag) + 1);
+}
+
+// ---- Sound settings ----
+
+// The SOUND SETTINGS in gGameSettings: volumes 0-127 at 0x80130B60 (music, sound FX, speech), and in the settings word 0x80130B50 subtitles off (0x10) and mono (0x80).
+constexpr uint32_t kGameVolumes = 0x80130B60u;
+constexpr uint32_t kSettingsWord = 0x80130B50u;
+constexpr uint32_t kSubtitlesOff = 0x10u;
+constexpr uint32_t kMono = 0x80u;
+
+static std::atomic<bool> s_sound_loaded{false};
+static std::atomic<uint32_t> s_sound_seen{0};
+
+static uint32_t sound_snapshot(const uint8_t* rdram)
+{
+
+    const uint32_t vol = (uint32_t)rb(rdram, kGameVolumes) << 24 | (uint32_t)rb(rdram, kGameVolumes + 1) << 16 | (uint32_t)rb(rdram, kGameVolumes + 2) << 8;
+
+    return vol | (rw(rdram, kSettingsWord) & (kSubtitlesOff | kMono));
+}
+
+// applyAccountUnlocksToSettings's exit, once at boot: the save's sound settings are in place. roguesq_video.json's replace them, or take them when it has none yet.
+extern "C" void rs64_sound_settings_loaded(uint8_t* rdram)
+{
+
+    using namespace rs64::video;
+
+    if (sound_settings_saved())
+    {
+        for (int c = 0; c < 3; c++) {
+            wb(rdram, kGameVolumes + c, (uint8_t)std::lround(game_volume(c) * 127.0f / 100.0f));
+        }
+
+        uint32_t word = rw(rdram, kSettingsWord) & ~(kSubtitlesOff | kMono);
+
+        if (!subtitles()) word |= kSubtitlesOff;
+        if (!stereo()) word |= kMono;
+
+        ww(rdram, kSettingsWord, word);
+    }
+
+    s_sound_seen = sound_snapshot(rdram);
+    s_sound_loaded = true;
+}
+
+// Each present outside attract demos (which swap in their own settings): a change on the game's page goes to roguesq_video.json.
+extern "C" void rs64_sound_settings_sync(const uint8_t* rdram)
+{
+
+    using namespace rs64::video;
+
+    if (!rdram || !s_sound_loaded || rs64::ls::demo_active(rdram)) return;
+
+    const uint32_t now = sound_snapshot(rdram);
+
+    if (now == s_sound_seen.exchange(now) && sound_settings_saved()) return;
+
+    for (int c = 0; c < 3; c++) {
+        set_game_volume(c, std::min(100.0f, std::round(rb(rdram, kGameVolumes + c) * 100.0f / 127.0f)));
+    }
+
+    // ROGUESQ_SUBTITLES forces the game's bit on for the run only, so it never reaches the saved setting.
+    static const bool s_forced_subtitles = env_on("ROGUESQ_SUBTITLES");
+
+    if (!s_forced_subtitles) set_subtitles((now & kSubtitlesOff) == 0);
+
+    set_stereo((now & kMono) == 0);
+    set_sound_settings_saved(true);
 }

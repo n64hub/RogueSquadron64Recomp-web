@@ -161,10 +161,10 @@ index e7e520b..7b9594d 100644
  }
  
 diff --git a/librecomp/src/mods.cpp b/librecomp/src/mods.cpp
-index b278e9b..2c23396 100644
+index 12e8a04..222dfd6 100644
 --- a/librecomp/src/mods.cpp
 +++ b/librecomp/src/mods.cpp
-@@ -90,8 +90,8 @@ bool get_to_vec(const nlohmann::json& val, std::vector<T2>& out) {
+@@ -97,8 +97,8 @@ bool get_to_vec(const nlohmann::json& val, std::vector<T2>& out) {
  // GCC/Clang 32-bit ARM, built in ARM mode (-marm) so function pointers are plain addresses
  #elif defined(__arm__) && !defined(__thumb__)
  #   define IS_ARM32
@@ -175,7 +175,7 @@ index b278e9b..2c23396 100644
  #   define IS_WASM
  #else
  #   error "Unsupported architecture!"
-@@ -292,8 +292,8 @@ void protect(void* target_func, uint64_t old_flags) {
+@@ -309,8 +309,8 @@ void protect(void* target_func, uint64_t old_flags) {
      patch_pages(target_func, &page_start, &length);
      int result = mprotect((void*)page_start, length, PROT_READ | PROT_EXEC);
      (void)result;
@@ -186,7 +186,7 @@ index b278e9b..2c23396 100644
      __builtin___clear_cache((char*)target_func, (char*)target_func + sizeof(recomp::mods::PatchData::replaced_bytes));
  #endif
  }
-@@ -539,7 +539,9 @@ void recomp::mods::DynamicLibraryCodeHandle::set_imported_function(size_t import
+@@ -556,7 +556,9 @@ void recomp::mods::DynamicLibraryCodeHandle::set_imported_function(size_t import
      }, func);
  }
  
@@ -197,7 +197,7 @@ index b278e9b..2c23396 100644
      size_t reference_symbol_index = 0;
      for (const auto& section : context.sections) {
          for (const auto& reloc : section.relocs) {
-@@ -561,15 +563,33 @@ recomp::mods::CodeModLoadError recomp::mods::DynamicLibraryCodeHandle::populate_
+@@ -578,15 +580,33 @@ recomp::mods::CodeModLoadError recomp::mods::DynamicLibraryCodeHandle::populate_
      return CodeModLoadError::Good;
  }
  
@@ -236,7 +236,7 @@ index b278e9b..2c23396 100644
      is_good = false;
  #else
      if (!regenerated) {
-@@ -616,20 +636,9 @@ recomp::mods::LiveRecompilerCodeHandle::LiveRecompilerCodeHandle(
+@@ -633,20 +653,9 @@ recomp::mods::LiveRecompilerCodeHandle::LiveRecompilerCodeHandle(
  #endif
  }
  
@@ -259,7 +259,7 @@ index b278e9b..2c23396 100644
  void recomp::mods::LiveRecompilerCodeHandle::set_imported_function(size_t import_index, GenericFunction func) {
      std::visit(overloaded {
          [this, import_index](recomp_func_t* native_func) {
-@@ -662,9 +671,7 @@ recomp::mods::GenericFunction recomp::mods::LiveRecompilerCodeHandle::get_functi
+@@ -679,9 +688,7 @@ recomp::mods::GenericFunction recomp::mods::LiveRecompilerCodeHandle::get_functi
      return GenericFunction{ recompiler_output->functions[func_index] };
  }
  #else
@@ -270,7 +270,7 @@ index b278e9b..2c23396 100644
  
  recomp::mods::CodeModLoadError recomp::mods::LiveRecompilerCodeHandle::populate_reference_symbols(const N64Recomp::Context&, std::string&) {
      return CodeModLoadError::Good;
-@@ -673,15 +680,125 @@ recomp::mods::CodeModLoadError recomp::mods::LiveRecompilerCodeHandle::populate_
+@@ -690,15 +697,125 @@ recomp::mods::CodeModLoadError recomp::mods::LiveRecompilerCodeHandle::populate_
  recomp::mods::GenericFunction recomp::mods::LiveRecompilerCodeHandle::get_function_handle(size_t) {
      return GenericFunction{ static_cast<recomp_func_t*>(nullptr) };
  }
@@ -401,7 +401,7 @@ index b278e9b..2c23396 100644
      uint8_t* target_func_u8 = reinterpret_cast<uint8_t*>(target_func);
      size_t offset = 0;
  
-@@ -736,13 +853,20 @@ void patch_func(recomp_func_t* target_func, recomp::mods::GenericFunction replac
+@@ -753,13 +870,20 @@ void patch_func(recomp_func_t* target_func, recomp::mods::GenericFunction replac
  #endif
  
      protect(target_func_u8, old_flags);
@@ -422,7 +422,7 @@ index b278e9b..2c23396 100644
  }
  
  void recomp::mods::ModContext::add_opened_mod(ModManifest&& manifest, ConfigStorage&& config_storage, std::vector<size_t>&& game_indices, std::vector<ModContentTypeId>&& detected_content_types, std::vector<char>&& thumbnail) {
-@@ -782,6 +906,10 @@ void recomp::mods::ModContext::register_embedded_mod(const std::string &mod_id,
+@@ -799,6 +923,10 @@ void recomp::mods::ModContext::register_embedded_mod(const std::string &mod_id,
      embedded_mod_bytes.emplace(mod_id, mod_bytes);
  }
  
@@ -433,7 +433,7 @@ index b278e9b..2c23396 100644
  void recomp::mods::ModContext::close_mods() {
      std::unique_lock lock(opened_mods_mutex);
      opened_mods_by_id.clear();
-@@ -2312,6 +2440,23 @@ std::vector<recomp::mods::ModLoadErrorDetails> build_regen_list(
+@@ -2329,6 +2457,23 @@ std::vector<recomp::mods::ModLoadErrorDetails> build_regen_list(
      return {};
  }
  
@@ -457,7 +457,7 @@ index b278e9b..2c23396 100644
  std::unique_ptr<recomp::mods::LiveRecompilerCodeHandle> apply_regenlist(RegeneratedList& regenlist, std::span<const uint8_t> rom) {
      using namespace recomp::mods;
  
-@@ -2377,6 +2522,9 @@ std::vector<recomp::mods::ModLoadErrorDetails> recomp::mods::ModContext::regener
+@@ -2394,6 +2539,9 @@ std::vector<recomp::mods::ModLoadErrorDetails> recomp::mods::ModContext::regener
  
      // Apply the regenlist.
      if (!regenlist.functions.empty()) {
@@ -467,7 +467,7 @@ index b278e9b..2c23396 100644
          regenerated_code_handle = apply_regenlist(regenlist, decompressed_rom);
          if (!regenerated_code_handle || !regenerated_code_handle->good()) {
              regenerated_code_handle.reset();
-@@ -2385,6 +2533,7 @@ std::vector<recomp::mods::ModLoadErrorDetails> recomp::mods::ModContext::regener
+@@ -2402,6 +2550,7 @@ std::vector<recomp::mods::ModLoadErrorDetails> recomp::mods::ModContext::regener
              });
              return ret;
          }
@@ -475,7 +475,7 @@ index b278e9b..2c23396 100644
      }
  
      if (!regenlist.patched_hooks.empty()) {
-@@ -2425,6 +2574,9 @@ std::vector<recomp::mods::ModLoadErrorDetails> recomp::mods::ModContext::regener
+@@ -2442,6 +2591,9 @@ std::vector<recomp::mods::ModLoadErrorDetails> recomp::mods::ModContext::regener
          }
  
          // Apply the patched function regenlist.
@@ -485,7 +485,7 @@ index b278e9b..2c23396 100644
          base_patched_code_handle = apply_regenlist(patch_regenlist, overlays::get_patch_binary());
          if (!base_patched_code_handle || !base_patched_code_handle->good()) {
              regenerated_code_handle.reset();
-@@ -2434,6 +2586,7 @@ std::vector<recomp::mods::ModLoadErrorDetails> recomp::mods::ModContext::regener
+@@ -2451,6 +2603,7 @@ std::vector<recomp::mods::ModLoadErrorDetails> recomp::mods::ModContext::regener
              });
              return ret;
          }
@@ -493,7 +493,7 @@ index b278e9b..2c23396 100644
      }
  
      return ret;
-@@ -2491,6 +2644,10 @@ recomp::mods::CodeModLoadError recomp::mods::ModContext::init_mod_code(uint8_t*
+@@ -2508,6 +2661,10 @@ recomp::mods::CodeModLoadError recomp::mods::ModContext::init_mod_code(uint8_t*
  
      std::span<uint8_t> binary_span {reinterpret_cast<uint8_t*>(binary_data.data()), binary_data.size() };
  
@@ -504,7 +504,7 @@ index b278e9b..2c23396 100644
      // Parse the symbol file into the recompiler context.
      N64Recomp::ModSymbolsError symbol_load_error = N64Recomp::parse_mod_symbols(syms_data, binary_span, section_vrom_map, *mod.recompiler_context);
      if (symbol_load_error != N64Recomp::ModSymbolsError::Good) {
-@@ -2691,10 +2848,28 @@ recomp::mods::CodeModLoadError recomp::mods::ModContext::load_mod_code(uint8_t*
+@@ -2708,10 +2865,28 @@ recomp::mods::CodeModLoadError recomp::mods::ModContext::load_mod_code(uint8_t*
          .reference_section_addresses = section_addresses,
      };
  
@@ -534,7 +534,7 @@ index b278e9b..2c23396 100644
          // Hooks can't be generated for native mods, so return an error if any of the functions this mod replaces are also hooked by another mod.
          if (!entry_func_hooks.empty() || !return_func_hooks.empty()) {
              return CodeModLoadError::OfflineModHooked;
-@@ -2958,11 +3133,26 @@ recomp::mods::CodeModLoadError recomp::mods::ModContext::resolve_code_dependenci
+@@ -2975,11 +3150,26 @@ recomp::mods::CodeModLoadError recomp::mods::ModContext::resolve_code_dependenci
  
          // Copy the original bytes so they can be restored later after the mod is unloaded.
          PatchData& cur_replacement_data = patched_funcs[to_replace];
@@ -561,7 +561,7 @@ index b278e9b..2c23396 100644
      }
  
      return CodeModLoadError::Good;
-@@ -2973,6 +3163,9 @@ void recomp::mods::ModContext::unload_mods() {
+@@ -2990,6 +3180,9 @@ void recomp::mods::ModContext::unload_mods() {
          unpatch_func(reinterpret_cast<void*>(replacement_func), replacement_data);
      }
      patched_funcs.clear();
@@ -632,10 +632,10 @@ index 8f818b3..0be1513 100644
 -    _return<s32>(ctx, 1); // PFS_ERR_NOPACK — no memory pak
 -}
 diff --git a/librecomp/src/recomp.cpp b/librecomp/src/recomp.cpp
-index b5fc89c..73c7026 100644
+index 0f868a8..a1906f9 100644
 --- a/librecomp/src/recomp.cpp
 +++ b/librecomp/src/recomp.cpp
-@@ -35,6 +35,13 @@
+@@ -41,6 +41,13 @@
  #    include <dlfcn.h>
  #endif
  
@@ -649,7 +649,7 @@ index b5fc89c..73c7026 100644
  #if defined(_WIN32)
  #define PATHFMT "%ls"
  #else
-@@ -86,7 +93,9 @@ bool recomp::register_game(const recomp::GameEntry& entry) {
+@@ -92,7 +99,9 @@ bool recomp::register_game(const recomp::GameEntry& entry) {
  }
  
  void recomp::mods::initialize_mods() {
@@ -659,7 +659,7 @@ index b5fc89c..73c7026 100644
      std::filesystem::create_directories(config_path / mods_directory);
      std::filesystem::create_directories(config_path / mod_config_directory);
      mod_context->set_mods_config_path(config_path / "mods.json");
-@@ -98,6 +107,11 @@ void recomp::mods::register_embedded_mod(const std::string &mod_id, std::span<co
+@@ -104,6 +113,11 @@ void recomp::mods::register_embedded_mod(const std::string &mod_id, std::span<co
      mod_context->register_embedded_mod(mod_id, mod_bytes);
  }
  
@@ -671,7 +671,7 @@ index b5fc89c..73c7026 100644
  static std::vector<recomp::mods::ModOpenErrorDetails> last_mod_open_errors;
  
  std::vector<recomp::mods::ModOpenErrorDetails> recomp::mods::get_mod_open_errors() {
-@@ -168,6 +182,29 @@ bool check_hash(const std::vector<uint8_t>& rom_data, uint64_t expected_hash) {
+@@ -174,6 +188,29 @@ bool check_hash(const std::vector<uint8_t>& rom_data, uint64_t expected_hash) {
  static std::vector<uint8_t> read_file(const std::filesystem::path& path) {
      std::vector<uint8_t> ret;
  
@@ -701,7 +701,7 @@ index b5fc89c..73c7026 100644
      std::ifstream file{ path, std::ios::binary};
  
      if (file.good()) {
-@@ -179,9 +216,31 @@ static std::vector<uint8_t> read_file(const std::filesystem::path& path) {
+@@ -185,9 +222,31 @@ static std::vector<uint8_t> read_file(const std::filesystem::path& path) {
      }
  
      return ret;
@@ -733,7 +733,7 @@ index b5fc89c..73c7026 100644
      std::ofstream out_file{ path, std::ios::binary };
  
      if (!out_file.good()) {
-@@ -191,6 +250,7 @@ bool write_file(const std::filesystem::path& path, const std::vector<uint8_t>& d
+@@ -197,6 +256,7 @@ bool write_file(const std::filesystem::path& path, const std::vector<uint8_t>& d
      out_file.write(reinterpret_cast<const char*>(data.data()), data.size());
  
      return true;
@@ -741,7 +741,7 @@ index b5fc89c..73c7026 100644
  }
  
  bool check_stored_rom(const recomp::GameEntry& game_entry) {
-@@ -445,13 +505,9 @@ extern "C" void cop0_status_write(recomp_context* ctx, gpr value) {
+@@ -451,13 +511,9 @@ extern "C" void cop0_status_write(recomp_context* ctx, gpr value) {
          changed &= ~(uint32_t)StatusReg::FR;
      }
  
@@ -758,7 +758,7 @@ index b5fc89c..73c7026 100644
      // Update the status register in the context
      ctx->status_reg = new_sr;
  }
-@@ -817,6 +873,16 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+@@ -840,6 +896,16 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
              {
                  if (!recomp::load_stored_rom(current_game.value())) {
                      ultramodern::error_handling::message_box("Error opening stored ROM! Please restart this program.");
@@ -775,7 +775,7 @@ index b5fc89c..73c7026 100644
                  }
  
                  auto find_it = game_roms.find(current_game.value());
-@@ -873,6 +939,16 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
+@@ -896,6 +962,16 @@ bool wait_for_game_started(uint8_t* rdram, recomp_context* context) {
                  ultramodern::init_saving(rdram);
                  if (log_init) { printf("[DEBUG] init_saving done\n"); fflush(stdout); }
  
@@ -792,7 +792,7 @@ index b5fc89c..73c7026 100644
                  try {
                      if (log_init) { printf("[DEBUG] calling entrypoint\n"); fflush(stdout); }
                      game_entry.entrypoint(rdram, context);
-@@ -966,8 +1042,8 @@ void recomp::start(const recomp::Configuration& cfg) {
+@@ -989,8 +1065,8 @@ void recomp::start(const recomp::Configuration& cfg) {
      DWORD old_protect = 0;
      alloc_failed = (rdram == nullptr);
      if (!alloc_failed) {
@@ -1440,7 +1440,7 @@ index 3c6556a..ee93e72 100644
  
      return false;
 diff --git a/ultramodern/src/threads.cpp b/ultramodern/src/threads.cpp
-index 5460884..3ab76be 100644
+index c9c5589..f708d23 100644
 --- a/ultramodern/src/threads.cpp
 +++ b/ultramodern/src/threads.cpp
 @@ -174,10 +174,14 @@ void ultramodern::set_native_thread_name(const std::string& name) {
@@ -1527,7 +1527,7 @@ index 5460884..3ab76be 100644
 +#endif
  }
  
- extern "C" void osDestroyThread(RDRAM_ARG PTR(OSThread) t_) {
+ // A thread that destroys itself ends by throwing thread_terminated, which its thread entry catches. The throw sits in a C++ function, as
 diff --git a/ultramodern/src/timer.cpp b/ultramodern/src/timer.cpp
 index bd7e2ca..8552dad 100644
 --- a/ultramodern/src/timer.cpp

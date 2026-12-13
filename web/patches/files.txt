@@ -23,6 +23,11 @@
 # reads RSPProcessCS's transforms as typed buffers, which the web's are merged beside.
 # RS64Terrain.hlsli: the game's terrain shaders read their transforms as formatted buffers, which WGSL has none of, so
 # the web's read them as storage buffers there.
+# rt64_inspector.h and rt64_application.h: the game's RT64 takes an SDL event by reference in its inspector and
+# adds its own includes, which the web's WebGPU context and includes are merged beside.
+# plume_d3d12.cpp and plume_render_interface_types.h: the game's plume resizes a D3D12 swap chain for its colour space,
+# maps a lost device's buffers to scratch and reports BC texture support, which the web's lost-device test, removal
+# log and dual-source blending capability are merged beside.
 # merged from N64Recomp-browser 372cca0dd4671349fd7e9e1a3be7587341163e22
 N64ModernRuntime librecomp/CMakeLists.txt
 N64ModernRuntime librecomp/include/librecomp/addresses.hpp
@@ -46,7 +51,9 @@ plume CMakeLists.txt
 plume examples/CMakeLists.txt
 plume examples/cube/main.cpp
 plume examples/triangle/main.cpp
+plume plume_d3d12.cpp
 plume plume_render_interface.h
+plume plume_render_interface_types.h
 plume plume_vulkan.cpp
 plume plume_vulkan.h
 plume plume_webgpu.cpp
@@ -58,7 +65,9 @@ rt64 src/common/rt64_thread.cpp
 rt64 src/common/rt64_tmem_hasher.h
 rt64 src/gui/rt64_file_dialog.cpp
 rt64 src/gui/rt64_inspector.cpp
+rt64 src/gui/rt64_inspector.h
 rt64 src/hle/rt64_application.cpp
+rt64 src/hle/rt64_application.h
 rt64 src/hle/rt64_draw_call.h
 rt64 src/hle/rt64_framebuffer.h
 rt64 src/hle/rt64_framebuffer_changes.cpp

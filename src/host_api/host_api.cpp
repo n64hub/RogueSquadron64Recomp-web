@@ -116,6 +116,7 @@ int slot_fwd() { return g_services.save_slot ? g_services.save_slot() : -1; }
 int light_fwd(const char* n, const char* j) { return !n ? -1 : (g_services.light_set ? g_services.light_set(n, j) : 0); }
 int spawn_fwd(uint8_t* r, void* c, const char* t, const char* n, const float* p) { return g_services.spawn_unit && r && c && t && p ? g_services.spawn_unit(r, c, t, n, p) : (t && p ? -2 : -1); }
 void view_fwd(float yaw, float pitch, const float* o) { if (g_services.camera_view) g_services.camera_view(yaw, pitch, o ? o[0] : 0.0f, o ? o[1] : 0.0f, o ? o[2] : 0.0f); }
+int banner_fwd(const char* t, const char* p, float s) { return !t || !*t || !(s > 0) ? -1 : (g_services.banner ? g_services.banner(t, p, s) : 0); }
 }
 
 int add_hook(uint32_t hook, rs64_hook_fn fn, void* user) {
@@ -545,7 +546,7 @@ const char* hook_name(uint32_t hook)
         "RS64_HOOK_AREA_CROSSED", "RS64_HOOK_PATH_POINT", "RS64_HOOK_OBJECTIVE_STATE", "RS64_HOOK_MISSION_READY",
         "RS64_HOOK_SONG_START", "RS64_HOOK_SOUND_3D", "RS64_HOOK_PLAYER_DAMAGE", "RS64_HOOK_PLAYER_FIRE",
         "RS64_HOOK_CAMERA", "RS64_HOOK_NPC_ATST_TICK", "RS64_HOOK_ATST_FIRE", "RS64_HOOK_DAT_SPAWN",
-        "RS64_HOOK_MISSION_FRAME_CAMERA",
+        "RS64_HOOK_MISSION_FRAME_CAMERA", "RS64_HOOK_LOGIC_FRAME",
     };
 
     static_assert(sizeof(names) / sizeof(names[0]) == RS64_HOOK_COUNT, "hook_name table must list every hook id");
@@ -652,6 +653,7 @@ const rs64_host_api* api() {
         reloc_fwd, object_fwd, health_fwd, destroy_fwd, line_fwd, var_get_fwd, var_set_fwd, add_rule_condition, mission_fwd, cfg_num_fwd, cfg_str_fwd,
         key_fwd, data_dir_fwd, slot_fwd,
         light_fwd, spawn_fwd, view_fwd,
+        banner_fwd,
     };
 
     return &table;

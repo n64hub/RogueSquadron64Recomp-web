@@ -12,7 +12,7 @@ Open the [RS64 Explorer](https://mikesemicolond.github.io/RogueSquadron64Recomp/
 
 ![The RS64 Explorer with the X-wing open in the Models tab](images/overview.png)
 
-The help box in the corner lists the controls for what you're doing. The common ones:
+The **?** button in the bottom corner lists the controls for what you're doing. The common ones:
 
 | Do this | To |
 | --- | --- |
@@ -33,6 +33,8 @@ The axis cube in the corner faces the view along an axis; its camera button (or 
 | Ctrl+S | Save project |
 | Q / W / E / R | While editing: select, move, rotate, scale |
 | X | While editing: world / local axes |
+| Shift+click / double-click | While editing: add to the selection / select a unit's or path's whole route |
+| Shift+drag | While editing: add everything in a box to the selection |
 | Tab / Shift+Tab | Next / previous edit mode |
 | Ctrl+D | Duplicate |
 | Delete | Delete |

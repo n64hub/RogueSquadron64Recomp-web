@@ -36,6 +36,7 @@
 #include "game/lang/lang.h"
 #include "game/menus/menu_layout.h"
 #include "game/menus/mods_page.h"
+#include "video/hdr_display.h"
 #include "video/video_config.h"
 
 // Menu button system v2: one typed button model { menu, type, behavior, labels, placement } for the front-end and pause menus, driven by mod JSON (docs/guides/adding-menus-and-buttons.md).
@@ -52,6 +53,9 @@
 namespace rs64::menucfg {
 
 constexpr const char* kLanguagesPage = "languages";
+
+// A main-menu entry's YES/NO prompt opens as a page, as OPTIONS does; rebuilding the main menu itself replays its logo intro.
+constexpr const char* kConfirmPage = "confirm";
 constexpr int STR_CAP = 63;
 
 // The LANGUAGE page's pick: menuControllerInput frees the text, stores the entry's param to gGameSettings+6 and reloads front_TXT (0x800B57F8).
@@ -79,9 +83,18 @@ const char* back_text()
     return kBack[std::clamp(s_text_language.load(std::memory_order_relaxed), 0, kTextLanguageCount - 1)];
 }
 
+const char* yes_no_text(bool yes)
+{
+
+    static const char* const kYes[] = { "YES", "JA", "OUI", "YES", "YES" };
+    static const char* const kNo[] = { "NO", "NEIN", "NON", "NO", "NO" };
+    const int lang = std::clamp(s_text_language.load(std::memory_order_relaxed), 0, kTextLanguageCount - 1);
+
+    return yes ? kYes[lang] : kNo[lang];
+}
+
 // Non-selectable line: the menu navigation skips it.
 constexpr uint8_t SUBTYPE_LABEL   = 13;
-constexpr int16_t YESNO_X = -0x40;
 
 bool env_disabled(const char* name) {
 
@@ -160,6 +173,51 @@ std::string text_field(const nlohmann::json& e, const char* key, int lang)
     return {};
 }
 
+// A live row's English text in the shown language, from mods' menu_text.json keyed by that text: the whole line, else its longest prefix ending in a space
+// ("PASSWORD ") followed by the rest translated the same way. Text with no entry (names, addresses, typed text) stays as it is.
+std::string translate_text(const std::string& s, const std::string& code, bool& hit)
+{
+
+    if (const std::string* t = rs64::lang::menu_text_for(s_menu_text, code, s))
+    {
+        hit = true;
+
+        return *t;
+    }
+
+    for (size_t i = s.size(); i-- > 1;)
+    {
+        if (s[i] != ' ') continue;
+
+        if (const std::string* t = rs64::lang::menu_text_for(s_menu_text, code, s.substr(0, i + 1)))
+        {
+            hit = true;
+
+            return *t + translate_text(s.substr(i + 1), code, hit);
+        }
+    }
+
+    return s;
+}
+
+std::string translate_live(const std::string& s)
+{
+
+    const rs64::lang::Language* mod = rs64::lang::active();
+    const std::string code = mod ? mod->code : kTextLanguages[std::clamp(s_text_language.load(std::memory_order_relaxed), 0, kTextLanguageCount - 1)];
+
+    if (code == "en" || s.empty()) return s;
+
+    // A waiting line's animated dots stay after the translated text.
+    const size_t dots = s.find_last_not_of('.') + 1;
+    bool hit = false;
+    const std::string t = translate_text(s.substr(0, dots), code, hit) + s.substr(dots);
+
+    if (!hit) return s;
+
+    return mod ? rs64::lang::encode_text(t) : to_latin1(t);
+}
+
 std::string mods_text(const char* key, const char* en, const char* de, const char* fr)
 {
 
@@ -229,6 +287,7 @@ void parse_button(const nlohmann::json& e, const std::string& mod_id, std::vecto
     b.right_action = v("right_action", std::string{});
     b.label_src = v("label_src", std::string{});
     b.note = b.type == BType::Label && v("note", false);
+    b.input = b.type == BType::Action ? v("input", 0) : 0;
     b.transition = v("transition", std::string{});
     b.exit_when = v("exit_when", std::string{});
     b.smin  = v("min",  b.smin);
@@ -403,12 +462,15 @@ MenuConfig default_config(int lang) {
     // No quitting to desktop on Android (the system handles app exit) or in the browser (the tab does).
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
 
+    static const char* const kQuitLabel[] = { "QUIT", "BEENDEN", "QUITTER", "QUIT", "QUIT" };
+    static const char* const kQuitDesktopLabel[] = { "QUIT TO DESKTOP", "ZUM DESKTOP", "QUITTER LE JEU", "QUIT TO DESKTOP", "QUIT TO DESKTOP" };
+
     Button quit;
     quit.id = "quit";
     quit.menu = "main_menu";
     quit.type = BType::Action;
     quit.behavior = "quit";
-    quit.label = "QUIT";
+    quit.label = kQuitLabel[lang < kTextLanguageCount ? lang : 0];
     quit.x = -170;
     m.buttons.push_back(std::move(quit));
 
@@ -417,7 +479,7 @@ MenuConfig default_config(int lang) {
     pause_quit.menu = "pause";
     pause_quit.type = BType::Action;
     pause_quit.behavior = "quit";
-    pause_quit.label = "QUIT TO DESKTOP";
+    pause_quit.label = kQuitDesktopLabel[lang < kTextLanguageCount ? lang : 0];
     m.buttons.push_back(std::move(pause_quit));
 
 #endif
@@ -550,6 +612,9 @@ const MenuConfig& config()
 struct ToggleImpl { std::function<bool()> get; std::function<void()> toggle; };
 struct SliderImpl { std::function<int()> get; std::function<void(int)> set; };
 
+ToggleImpl flight_flag(uint32_t bit, bool set_is_off);
+void reset_flight();
+
 static void open_mods_folder()
 {
 
@@ -572,6 +637,7 @@ std::unordered_map<std::string, std::function<void()>>& actions() {
     static std::unordered_map<std::string, std::function<void()>> r = {
         { "quit", [] { rs64_menu_request_quit(); } },
         { "reset_controls", [] { reset_controls(); } },
+        { "reset_flight", [] { reset_flight(); } },
         { "open_mods_folder", [] { open_mods_folder(); } },
         { "touch_layout", [] { rs64_touch_layout_request(); } },
         { "none", [] {} },
@@ -585,7 +651,7 @@ std::string source_text(const std::string& key) {
 
     const char* s = rs64::host::text_source(key.c_str());
 
-    return s ? std::string(s) : std::string{};
+    return s ? translate_live(s) : std::string{};
 }
 
 bool hires_get();
@@ -635,11 +701,24 @@ std::unordered_map<std::string, ToggleImpl>& toggles() {
         { "gyro", { [] { return rs64::touch::gyro_enabled(); },
                     [] { rs64::touch::set_gyro_enabled(!rs64::touch::gyro_enabled()); } } },
         { "high_resolution", { [] { return hires_get(); }, [] { hires_flip(); } } },
+        { "auto_level", flight_flag(0x01, false) },
+        { "auto_roll", flight_flag(0x02, false) },
+        { "free_camera", flight_flag(0x20, true) },
+        { "crosshairs", flight_flag(0x80, false) },
+        { "invert_x", { [] { return input_get([](const rs64::input::Bindings& b) { return b.flight_invert_x ? 1 : 0; }) != 0; },
+                        [] { input_set([](rs64::input::Bindings& b) { b.flight_invert_x = !b.flight_invert_x; }); } } },
+        { "invert_y", { [] { return input_get([](const rs64::input::Bindings& b) { return b.flight_invert_y ? 1 : 0; }) != 0; },
+                        [] { input_set([](rs64::input::Bindings& b) { b.flight_invert_y = !b.flight_invert_y; }); } } },
         { "widescreen", display_toggle(rs64::video::Display::Widescreen) },
         { "frame_interpolation", display_toggle(rs64::video::Display::FrameInterpolation) },
+        { "vsync", display_toggle(rs64::video::Display::VSync) },
+        { "triple_buffering", display_toggle(rs64::video::Display::TripleBuffering) },
         { "cutscene_draw_distance", { [] { return rs64::video::keep_cutscene_draw_distance(); },
                                       [] { rs64::video::set_keep_cutscene_draw_distance(!rs64::video::keep_cutscene_draw_distance()); } } },
-        // The game's own terrain (caps the draw distance at 1.3X); takes effect at the next frame.
+        { "skip_intro", { [] { return rs64::video::skip_intro(); },
+                          [] { rs64::video::set_skip_intro(!rs64::video::skip_intro()); } } },
+        { "skip_any_cutscene", { [] { return rs64::video::skip_any_cutscene(); },
+                                 [] { rs64::video::set_skip_any_cutscene(!rs64::video::skip_any_cutscene()); } } },        // The game's own terrain (caps the draw distance at 1.3X); takes effect at the next frame.
         { "legacy_terrain", { [] { return rs64::video::legacy_terrain(); },
                               [] { rs64::video::set_legacy_terrain(!rs64::video::legacy_terrain()); } } },
         // Read once at launch, so it takes effect at the next start.
@@ -647,6 +726,12 @@ std::unordered_map<std::string, ToggleImpl>& toggles() {
                        [] { rs64::video::set_vr_mode(!rs64::video::vr_mode()); } } },
         { "framebuffer_writeback", { [] { return rs64::video::framebuffer_writeback(); },
                                      [] { rs64::video::set_framebuffer_writeback(!rs64::video::framebuffer_writeback()); } } },
+        { "hdr_output", { [] { return rs64::video::hdr_output(); },
+                          [] { rs64::video::set_hdr_output(!rs64::video::hdr_output()); } } },
+
+        // Paper white from Windows' SDR content brightness (0), or a custom 200 nits to start from.
+        { "hdr_white_auto", { [] { return rs64::video::hdr_paper_white() == 0.0f; },
+                              [] { rs64::video::set_hdr_paper_white(rs64::video::hdr_paper_white() == 0.0f ? 200.0f : 0.0f); } } },
         { "rt_lights", rt_toggle(rs64lights::Feature::Lights) },
         { "rt_shadows", rt_toggle(rs64lights::Feature::Shadows) },
         { "rt_soft_shadows", rt_toggle(rs64lights::Feature::SoftShadows) },
@@ -673,6 +758,12 @@ std::unordered_map<std::string, SliderImpl>& sliders() {
     static std::unordered_map<std::string, SliderImpl> r = {
         { "draw_distance", { [] { return (int)std::lround(rs64::video::draw_distance() * 100.0f); },
                              [](int v) { rs64::video::set_draw_distance((float)v / 100.0f); } } },
+
+        // HDR paper white in nits and highlight boost in percent; both apply at the next present.
+        { "hdr_paper_white", { [] { return (int)std::lround(rs64::video::hdr_paper_white()); },
+                               [](int v) { rs64::video::set_hdr_paper_white((float)v); } } },
+        { "hdr_boost", { [] { return (int)std::lround(rs64::video::hdr_boost()); },
+                         [](int v) { rs64::video::set_hdr_boost((float)v); } } },
 
         // Mouse sensitivity in thousandths, smoothing and dead zone in percent; the dead zone is the gamepad's and every joystick's.
         { "mouse_sensitivity", { [] { return input_get([](const rs64::input::Bindings& b) { return (int)std::lround(b.mouse_sensitivity * 1000.0f); }); },
@@ -1017,7 +1108,7 @@ BehaviorFns resolve_behavior(const std::string& mod_id, BType type, const std::s
 constexpr uint32_t HIRES_BYTE = 0x130B53;
 uint8_t* s_rdram = nullptr;
 int s_hires_pending = -1;
-bool s_hires_save = false;
+bool s_settings_save = false;
 
 // Set while the in-mission pause menu is open (rs64_pause_install); 0x8010CA20 is mission-overlay memory and holds other data in the front end.
 bool s_in_pause = false;
@@ -1043,8 +1134,39 @@ void hires_flip()
         s_hires_pending = on ? 1 : 0;
     } else {
         wr_b(s_rdram, HIRES_BYTE, (uint8_t)((rd_b(s_rdram, HIRES_BYTE) & ~1u) | (on ? 1u : 0u)));
-        s_hires_save = true;
+        s_settings_save = true;
     }
+}
+
+// The game's own flight options are bits of the pilot's settings word gGameSettings+0xC, read live in a mission and saved on the next front-end pass as the native toggles are.
+constexpr uint32_t FLIGHT_FLAGS = 0x130B4C;
+constexpr uint32_t kFlightDefaults = 0x83;
+
+void set_flight_flags(uint32_t mask, uint32_t bits)
+{
+
+    if (!s_rdram) return;
+
+    wr_w(s_rdram, FLIGHT_FLAGS, (int32_t)(((uint32_t)rd_w(s_rdram, FLIGHT_FLAGS) & ~mask) | (bits & mask)));
+    s_settings_save = true;
+}
+
+// FREE CAMERA's bit is set when it is off.
+ToggleImpl flight_flag(uint32_t bit, bool set_is_off)
+{
+
+    auto on = [bit, set_is_off] { return s_rdram && (((uint32_t)rd_w(s_rdram, FLIGHT_FLAGS) & bit) != 0) != set_is_off; };
+
+    return { on, [bit] {
+                if (s_rdram) set_flight_flags(bit, ~(uint32_t)rd_w(s_rdram, FLIGHT_FLAGS));
+            } };
+}
+
+// FLIGHT SETTINGS' reset: the game's defaults for its four options, as RESTORE DEFAULT SETTINGS sets them.
+void reset_flight()
+{
+
+    set_flight_flags(0xA3, kFlightDefaults);
 }
 
 uint32_t alloc_str(uint8_t* rdram, const std::string& s)
@@ -1197,6 +1319,7 @@ const std::vector<std::string>& page_names()
         v.push_back(kModPage);
         v.push_back(kModSettingsPage);
         v.push_back(kModTextPage);
+        v.push_back(kConfirmPage);
 
         return v;
     }();
@@ -1270,10 +1393,11 @@ bool inplace_slot(const std::string& alias, int& param, unsigned& off_tid, unsig
     return false;
 }
 
-// A confirm prompt: Pending from the entry's press, on the menu it was pressed on; shown once that menu is rebuilt as YES / NO.
+// A confirm prompt: Pending from the entry's press, shown as YES / NO once s_confirm_menu (the menu it was pressed on, or the confirm page) is built; NO and B lead to s_confirm_return.
 enum class ConfirmState { None, Pending };
 ConfirmState s_confirm_state = ConfirmState::None;
 uint8_t s_confirm_menu = 0;
+uint8_t s_confirm_return = 0;
 bool s_confirm_shown = false;
 std::string s_confirm_action, s_confirm_prompt;
 recomp_func_t* s_confirm_fn = nullptr;
@@ -1486,12 +1610,25 @@ bool condition_holds(uint8_t* rdram, const std::string& c, bool pause)
     if (c == "windows") return false;
 #endif
 
+    // A mod's enabled state takes effect at launch, so it is read once.
+    if (c.rfind("mod:", 0) == 0)
+    {
+        static std::unordered_map<std::string, bool> s_enabled;
+        const auto it = s_enabled.find(c);
+
+        if (it != s_enabled.end()) return it->second;
+
+        return s_enabled[c] = recomp::mods::is_mod_enabled(c.substr(4));
+    }
+
     if (c == "front_end") return !pause;
     if (c == "ray_query") return rs64::video::ray_query_supported();
     if (c == "expansion_pak") return rd_b(rdram, 0x130B63) != 0;
     if (c == "frame_interpolation") return rs64::video::frame_interpolation_on();
     if (c == "widescreen") return rs64::video::display_value(rs64::video::Display::Widescreen) == 1;
     if (c == "restart_required") return rs64::video::restart_required();
+    if (c == "hdr_display") return rs64::video::hdr_display().known ? rs64::video::hdr_display().hdr_on : (rs64lights::hdrConfig().offered.load() != 0);
+    if (c == "hdr_custom_white") return rs64::video::hdr_paper_white() != 0.0f;
 
 #if defined(RS64_OPENXR)
     if (c == "openxr") return true;
@@ -1754,6 +1891,10 @@ void rebuild_frontend_menu(uint8_t* rdram, uint8_t menu_id)
             sub = selfsub ? SUBTYPE_SUBMENU : SUBTYPE_HOST;
             param = selfsub ? (int32_t)menu_id : 0;
 
+            if (!b.confirm.empty() && menu_id == MENU_MAIN) {
+                param = page_id(kConfirmPage);
+            }
+
             if (b.type == BType::Action && b.confirm.empty() && b.transition == "account")
             {
                 sub = SUBTYPE_SUBMENU;
@@ -1798,10 +1939,11 @@ void rebuild_frontend_menu(uint8_t* rdram, uint8_t menu_id)
     std::stable_sort(items.begin(), items.end(),
                      [](const Item& a, const Item& b){ return a.order < b.order; });
 
-    // trim to MAX_ENTRIES: drop spacers first, then trailing
+    // The game centres a list on its slot count, so past 9 slots BACK leaves the screen: spacers go first, then entries past MAX_ENTRIES.
+    constexpr int kOnScreenSlots = 9;
     auto count_kept = [&]{ return (int)items.size(); };
 
-    for (auto vi = items.begin(); vi != items.end() && count_kept() > MAX_ENTRIES; )
+    for (auto vi = items.begin(); vi != items.end() && count_kept() > kOnScreenSlots; )
     {
         if (!vi->is_spacer)
         {
@@ -1846,11 +1988,34 @@ void rebuild_frontend_menu(uint8_t* rdram, uint8_t menu_id)
         else if (it.slot.y == 0) it.slot.y = native_y;
     }
 
+    // GAME SETTINGS with its entries moved to pages is shorter than the game's own: laid out as a page, BACK in its place and the spacer above it gone.
+    const bool own_entries = std::any_of(items.begin(), items.end(), [](const Item& i) { return !i.is_native; });
+
+    if (menu_id == MENU_GAME_SETTINGS && own_entries && items.back().is_native && items.back().slot.sub == SUBTYPE_BACK)
+    {
+        while (items.size() > 2 && items[items.size() - 2].is_spacer) items.erase(items.end() - 2);
+
+        const int count = (int)items.size();
+        const int16_t base = rd_h(rdram, GCMD_OFF + 0x96);
+        const rs64::menu::PageFit fit = rs64::menu::fit_page(36 * (count - 2), false);
+
+        for (int i = 0; i < count - 1; ++i)
+        {
+            items[i].slot.y = (int16_t)(items[i].slot.y + rs64::menu::row_offset(base, count, i, fit.first + (int)(36 * i * fit.scale)));
+        }
+
+        // The game sets its own BACK this much lower afterwards.
+        constexpr int kGameBackGap = 18;
+
+        items.back().slot.y = (int16_t)rs64::menu::row_offset(base, count, count - 1, rs64::menu::kPageBackY - kGameBackGap);
+        wr_h(rdram, GCMD_OFF + 0x52, (int16_t)rs64::menu::title_offset(base, count));
+    }
+
     // write back
     for (int i = 0; i < MAX_ENTRIES; ++i) s_slot[i] = {};
 
-    // The main menu's list grows down from under the logo and fits three entries: each one past that lifts it a line (36) so the last stays on screen.
-    const int lift = (menu_id == MENU_MAIN && (int)items.size() > 3) ? 36 * ((int)std::min<size_t>(items.size(), MAX_ENTRIES) - 3) : 0;
+    // The main menu's list grows down from under the logo and fits three entries: each one past that lifts it a line (36), less 38 so the last sits just above the bottom edge.
+    const int lift = (menu_id == MENU_MAIN && (int)items.size() > 3) ? std::max(0, 36 * ((int)std::min<size_t>(items.size(), MAX_ENTRIES) - 3) - 38) : 0;
     int j = 0;
 
     for (auto& it : items) {
@@ -1974,6 +2139,83 @@ const SndSlider* snd_slider_for_slot(int slot) {
     return nullptr;
 }
 
+// Text fields: the tab stop their rows end at and its RDRAM copy, which text group 5 reads at each layout. Ending every row at one stop (as the list
+// pages do) keeps its width, so the game, which centers an entry, never moves the text as it is typed.
+constexpr int kFieldPad = 10;
+int s_field_stop = 0;
+uint32_t s_field_stops = 0;
+
+float slot_scale(uint8_t* rdram, int slot)
+{
+
+    float scale = 1.0f;
+
+    std::memcpy(&scale, rdram + GCMD_OFF + kRowScale + slot * 4, 4);
+
+    return scale;
+}
+
+// A text field's row, from its box's left edge; the start of the text is cut while it is wider than the box.
+std::string place_input(uint8_t* rdram, int slot, const SlotBinding& s, std::string t)
+{
+
+    // An entry's text element holds 34 glyphs; more spill into the next entry's.
+    constexpr size_t kGlyphs = 31;
+    const float scale = slot_scale(rdram, slot);
+    const int room = (int)((s.input_w - 2 * kFieldPad) / scale);
+    const int row = std::max(s_field_stop, room) + text_advance(rdram, 5, "`");
+
+    while (t.size() > kGlyphs || (t.size() > 1 && text_advance(rdram, 5, t) >= room)) t.erase(0, 1);
+
+    wr_h(rdram, GCMD_OFF + kRowPos + slot * 4, (int16_t)(s.input_x - s.input_w / 2 + kFieldPad + (int)(row * scale / 2)));
+
+    return t + kCtlRowEnd;
+}
+
+// Each front-end pass: the fields' tab stop on entering a page with fields, the game's own stops on leaving it.
+void inputs_pass(uint8_t* rdram, recomp_context* ctx)
+{
+
+    int stop = 0;
+
+    if (page_name(rd_b(rdram, GCMD_OFF + 0x04)))
+    {
+        for (int i = 0; i < MAX_ENTRIES; ++i)
+        {
+            if (s_slot[i].set && s_slot[i].input_w > 0) stop = std::max(stop, (int)((s_slot[i].input_w - 2 * kFieldPad) / slot_scale(rdram, i)));
+        }
+    }
+
+    if (stop == s_field_stop) return;
+
+    if (stop == 0)
+    {
+        rs64::mips::mips_call(rdram, ctx, 0x80063EC0u, {5u});
+        s_field_stop = 0;
+
+        return;
+    }
+
+    if (!s_field_stops)
+    {
+        void* p = recomp::alloc(rdram, 2);
+
+        if (!p) return;
+
+        s_field_stops = (uint32_t)((uint8_t*)p - rdram) + 0x80000000u;
+    }
+
+    wr_h(rdram, s_field_stops - 0x80000000u, (int16_t)stop);
+    rs64::mips::mips_call(rdram, ctx, 0x80063E98u, {5u, s_field_stops, 1u});
+    s_field_stop = stop;
+
+    // The next frame lays the rows out again on the new stop.
+    for (SlotBinding& s : s_slot)
+    {
+        if (s.input_w > 0) s.live_text.clear();
+    }
+}
+
 // Build a custom mod page (menu id 13+): title from the opening submenu button, entries from buttons whose menu == the page name, plus a Back to the parent (slot reserved, capped at MAX_ENTRIES).
 int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
 {
@@ -1988,17 +2230,15 @@ int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
     const int32_t sc = 0x3F800000;
 
     std::string title = page;
+    int title_y = 0;
 
     for (const auto& b : config().buttons)
         if (b.page == page && b.menu != page) {
             title = b.title.empty() ? b.label : b.title;
 
-            if (b.title_y != 0) wr_h(rdram, GCMD_OFF + 0x52, (int16_t)b.title_y);
+            title_y = b.title_y;
             break;
         }
-
-    wr_w(rdram, GCMD_OFF + 0x00, (int32_t)alloc_str(rdram, title));
-    apply_title(rdram, page);
 
     std::vector<const Button*> lines;
 
@@ -2048,15 +2288,33 @@ int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
     for (size_t v = 0; v < lines.size(); ++v)
         if (lines[v]->type == BType::Label) slot_of[v] = next++;
 
-    int gap = 0;
-    int line = -1, line_gap = 0;
+    const int count = (int)lines.size() + 1;
+    const int16_t base = rd_h(rdram, GCMD_OFF + 0x96);
 
-    // The game centres a list on its entry count; gaps would push it down, so every line moves up by half of them.
-    int lift = 0;
+    wr_w(rdram, GCMD_OFF + 0x00, (int32_t)alloc_str(rdram, title));
+    wr_h(rdram, GCMD_OFF + 0x52, (int16_t)(title_y ? title_y : rs64::menu::title_offset(base, count)));
+    apply_title(rdram, page);
 
-    for (const Button* b : lines) lift += b->gap_after;
+    // Each entry's line top below the first line's; the last line's gap_after has no line to push down.
+    std::vector<int> top_of(lines.size());
+    int top = 0, gap = 0;
 
-    lift /= 2;
+    for (size_t v = 0; v < lines.size(); ++v)
+    {
+        const bool same_row = v > 0 && !lines[v]->row.empty() && lines[v - 1]->row == lines[v]->row;
+
+        if (v > 0 && !same_row) {
+            top += 36 + gap;
+            gap = 0;
+        }
+
+        top_of[v] = top;
+        gap += lines[v]->gap_after;
+    }
+
+    const rs64::menu::PageFit fit = rs64::menu::fit_page(top, s_note.has_value());
+    int line = -1;
+
     s_page_rows = false;
 
     for (int i = 0; i < MAX_ENTRIES; ++i) s_slot_line[i] = -1;
@@ -2067,10 +2325,7 @@ int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
         const int j = slot_of[v];
         const bool same_row = !b.row.empty() && v > 0 && lines[v - 1]->row == b.row;
 
-        if (!same_row) {
-            ++line;
-            line_gap = gap;
-        }
+        if (!same_row) ++line;
 
         s_page_rows = s_page_rows || same_row;
 
@@ -2120,13 +2375,13 @@ int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
         const uint8_t native = frontend_menu_id(b.page);
         const int32_t target = native != MENU_NONE ? (int32_t)native : (int32_t)page_id(b.page);
         const int32_t param = language_pick ? std::atoi(b.transition.c_str() + 9) : opener ? target : (b.type != BType::Label && selfsub) ? (int32_t)self_id : 0;
-        int32_t scale_bits = sc;
+        const float scale = b.scale * fit.scale;
+        int32_t scale_bits = 0;
 
-        if (b.scale != 1.0f) std::memcpy(&scale_bits, &b.scale, 4);
+        std::memcpy(&scale_bits, &scale, 4);
 
-        const int y = 36 * (line - j) + line_gap + b.y - lift;
+        const int y = rs64::menu::row_offset(base, count, j, fit.first + (int)(top_of[v] * fit.scale)) + b.y;
         write_slot(rdram, j, Slot{ (int32_t)lbl, sub, param, (int16_t)b.x, (int16_t)y, scale_bits });
-        gap += b.gap_after;
         s_slot[j] = { true, b.type, b.behavior, b.confirm, fns.action, fns.toggle_get, fns.toggle_set,
                       b.smin, b.smax, b.sstep, b.label_on, b.label_off };
         set_bar_layout(&s_slot[j], b);
@@ -2147,18 +2402,24 @@ int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
             s_slot[j].live_text = text;
             s_slot[j].live_buf = live;
         }
+
+        if (live && b.input > 0) {
+            s_slot[j].input_x = b.x;
+            s_slot[j].input_w = b.input;
+            write_live(rdram, live, place_input(rdram, j, s_slot[j], text));
+        }
     }
 
     s_slot_line[back_slot] = line + 1;
-    const int back_y = 36 * (line + 1 - back_slot) + gap - lift;
+    const int back_y = rs64::menu::row_offset(base, count, back_slot, rs64::menu::kPageBackY);
     write_slot(rdram, back_slot, Slot{ (int32_t)alloc_str(rdram, back_text()), SUBTYPE_SUBMENU, parent, 0, (int16_t)back_y, sc });
     s_slot[back_slot].sound = kSfxBack;
-    wr_b(rdram, GCMD_OFF + 0x95, (uint8_t)(lines.size() + 1));
+    wr_b(rdram, GCMD_OFF + 0x95, (uint8_t)count);
 
     // The B button returns to gCurrentMenuData+0x05; a page goes back where BACK does.
     wr_b(rdram, GCMD_OFF + 0x05, parent);
 
-    return (int)lines.size() + 1;
+    return count;
 }
 
 // ---- LANGUAGE page with more languages than it has rows: the language slots scroll through every language ----
@@ -2330,6 +2591,22 @@ void publish_list_view(uint8_t* rdram)
     s_list_view.store(shown ? menu << 56 | ys | (uint64_t)(v.total & 0xFFFF) << 24 | (uint64_t)(v.visible & 0xFF) << 16 | (uint64_t)(v.top & 0xFFFF) : 0);
 }
 
+// The shown page's text field boxes by entry, for other threads: center x << 16 | width (0 = not a field).
+std::atomic<uint32_t> s_input_box[MAX_ENTRIES];
+
+void publish_input_boxes(uint8_t* rdram)
+{
+
+    const bool page = page_name(rd_b(rdram, GCMD_OFF + 0x04)) != nullptr;
+
+    for (int i = 0; i < MAX_ENTRIES; ++i)
+    {
+        const bool field = page && s_slot[i].set && s_slot[i].input_w > 0;
+
+        s_input_box[i].store(field ? (uint32_t)(uint16_t)(int16_t)s_slot[i].input_x << 16 | (uint32_t)(uint16_t)s_slot[i].input_w : 0);
+    }
+}
+
 } // namespace rs64::menucfg
 
 using namespace rs64::menucfg;
@@ -2338,8 +2615,11 @@ using namespace rs64::menucfg;
 
 extern "C" void rs64_menu_config_init(void) { (void)config(); }
 
-extern "C" void rs64_menu_text_language(int lang) {
+extern "C" void rs64_menu_text_language(int lang)
+{
+
     s_text_language.store(lang, std::memory_order_relaxed);
+    rs64::host::set_flag("text_language", lang);
 }
 
 // Returns the entry count when the built menu is a mod page (the build hook passes it to the game's active-mask loop), else -1.
@@ -2361,19 +2641,18 @@ extern "C" int rs64_menu_install_main(uint8_t* rdram)
     if (s_confirm_state == ConfirmState::Pending && menu == s_confirm_menu && !s_confirm_shown)
     {
         const bool page = page_name(menu) != nullptr;
-        const int16_t x = menu == MENU_MAIN ? YESNO_X : 0;
         const int32_t sc = 0x3F800000;
 
         wr_w(rdram, GCMD_OFF + 0x00, (int32_t)alloc_str(rdram, s_confirm_prompt));
-        Slot yes{ (int32_t)alloc_str(rdram, "YES"), SUBTYPE_SUBMENU, menu, x, 0, page ? sc : rd_w(rdram, GCMD_OFF + 0x54) };
-        Slot no { (int32_t)alloc_str(rdram, "NO"),  SUBTYPE_SUBMENU, menu, x, 0, page ? sc : rd_w(rdram, GCMD_OFF + 0x54 + 4) };
+        Slot yes{ (int32_t)alloc_str(rdram, yes_no_text(true)), SUBTYPE_SUBMENU, s_confirm_return, 0, 0, page ? sc : rd_w(rdram, GCMD_OFF + 0x54) };
+        Slot no { (int32_t)alloc_str(rdram, yes_no_text(false)), SUBTYPE_SUBMENU, s_confirm_return, 0, 0, page ? sc : rd_w(rdram, GCMD_OFF + 0x54 + 4) };
         write_slot(rdram, 0, yes);
         write_slot(rdram, 1, no);
         s_slot[1].sound = kSfxBack;
         wr_b(rdram, GCMD_OFF + 0x95, 2);
 
         // B on a page's prompt returns to the page, as NO does.
-        if (page) wr_b(rdram, GCMD_OFF + 0x05, menu);
+        if (page) wr_b(rdram, GCMD_OFF + 0x05, s_confirm_return);
 
         s_confirm_shown = true;
         s_page_rows = false;
@@ -2521,13 +2800,27 @@ extern "C" void rs64_menu_confirm_main(uint8_t* rdram)
                                                                            b.bar_width, b.bar_filled, b.bar_empty));
     } else if (!b.confirm.empty()) {
         s_confirm_state = ConfirmState::Pending;
-        s_confirm_menu = rd_b(rdram, GCMD_OFF + 0x04);
+        s_confirm_return = rd_b(rdram, GCMD_OFF + 0x04);
+        s_confirm_menu = s_confirm_return == MENU_MAIN ? page_id(kConfirmPage) : s_confirm_return;
         s_confirm_shown = false;
         s_confirm_action = b.key;
         s_confirm_prompt = b.confirm;
         s_confirm_fn = b.action_fn;
     } else {
-        if (b.action_fn) call_export(rdram, b.action_fn); else if (!b.key.empty()) fire_action(b.key);
+
+        // Touch sends only A: a tap on the left half of a pager row showing its '<' (a left_action) goes back.
+        const bool fresh = SDL_GetTicks() - s_click_ms.load() < 1000;
+        const bool pager = !b.left_action.empty() && e < MAX_ENTRIES && s_slot[e].live_text.rfind('<', 0) == 0;
+        const bool left_tap = pager && fresh && s_click_key.load() == e && s_click_frac.load() < 0.5f;
+
+        if (left_tap) {
+            s_click_key.store(-1);
+            fire_action(b.left_action);
+        } else if (b.action_fn) {
+            call_export(rdram, b.action_fn);
+        } else if (!b.key.empty()) {
+            fire_action(b.key);
+        }
 
         if (!b.pilot_page.empty()) {
             s_pilot_page = b.pilot_page;
@@ -2683,7 +2976,7 @@ extern "C" void rs64_menu_hires_apply(uint8_t* rdram)
 
     wr_b(rdram, HIRES_BYTE, (uint8_t)((rd_b(rdram, HIRES_BYTE) & ~1u) | (unsigned)s_hires_pending));
     s_hires_pending = -1;
-    s_hires_save = true;
+    s_settings_save = true;
 }
 
 // Each front-end loop pass, after the pad poll: the page's own input, then a pilot-first page whose exit condition holds leaves the way a chosen pilot does
@@ -2707,6 +3000,16 @@ extern "C" int rs64_list_view(int* menu, int* total, int* visible, int* top, int
     return v != 0;
 }
 
+extern "C" int rs64_menu_input_box(int slot, int* x)
+{
+
+    const uint32_t v = slot >= 0 && slot < MAX_ENTRIES ? s_input_box[slot].load() : 0;
+
+    *x = (int16_t)(v >> 16);
+
+    return (int)(v & 0xFFFF);
+}
+
 extern "C" void rs64_list_scroll_to(int top) {
     s_list_scroll_req.store(top);
 }
@@ -2716,9 +3019,9 @@ extern "C" void rs64_menu_pass(uint8_t* rdram, recomp_context* ctx)
 
     s_rdram = rdram;
 
-    // A HIGH RESOLUTION change is saved like the native toggle saves it (serializeSettingsToSaveAndPersist).
-    if (s_hires_save) {
-        s_hires_save = false;
+    // A HIGH RESOLUTION or flight option change is saved like the native toggles save it (serializeSettingsToSaveAndPersist).
+    if (s_settings_save) {
+        s_settings_save = false;
         rs64::mips::mips_call(rdram, ctx, 0x8006E1BCu, {});
     }
 
@@ -2735,6 +3038,7 @@ extern "C" void rs64_menu_pass(uint8_t* rdram, recomp_context* ctx)
         page_row_nav(rdram);
     }
 
+    inputs_pass(rdram, ctx);
     controls_pass(rdram, ctx);
     mods_pass(rdram, ctx);
     languages_pass(rdram, ctx);
@@ -2892,6 +3196,7 @@ extern "C" void rs64_menu_frame(uint8_t* rdram, recomp_context* ctx)
     mods_frame(rdram, ctx);
     languages_frame(rdram, ctx);
     publish_list_view(rdram);
+    publish_input_boxes(rdram);
     note_frame(rdram, ctx);
 
     bool lock_shown = false;
@@ -2920,8 +3225,8 @@ extern "C" void rs64_menu_frame(uint8_t* rdram, recomp_context* ctx)
 
             if (t.empty() || t == b.live_text) continue;
 
-            write_live(rdram, b.live_buf, t);
             b.live_text = t;
+            write_live(rdram, b.live_buf, b.input_w ? place_input(rdram, i, b, t) : t);
             mask |= 1u << i;
         }
 

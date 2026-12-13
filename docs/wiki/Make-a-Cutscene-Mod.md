@@ -5,7 +5,7 @@ Edit a level's intro and ending, and a chapter's opening crawl.
 ## Open a cutscene
 
 1. In **Levels**, pick a level.
-2. Pick from **Cutscene**: intro, ending, medal ceremony, opening crawl or a mid-mission sequence.
+2. Pick one from **Cutscene**: the level's intro, ending, medal ceremony (Defection at Corellia), opening crawl or mid-mission sequences.
 3. It plays with voices, music, sound and fog; the checkboxes under the timeline turn each off. **Camera** off lets you fly freely.
 
 **Player craft** swaps the intro's ship; **Medal tier** picks the ceremony.
@@ -28,9 +28,19 @@ Click the **pencil** on the timeline. The inspector window opens.
 ### The timeline
 
 - Drag a clip to move it, its ends to trim it.
+- Right-click a lane to add something there: a shot or camera mode, a sound, an actor's effect or action, a scene change. Right-click a clip to edit or delete it.
+- **Shoot at** and camera modes show as their own clips. Drag one to retime it, or select it and press **Delete**. The fire and explosion they add follow along.
 - Drag voice lines, sounds and music onto it.
 - **Event…** adds an event at the playhead. **Fade in** comes up from black over one second.
 - **Duration** lengthens or cuts the end.
+
+### Fog
+
+The **three dots** at the end of the Fog distance row open the cutscene's fog: where it starts, its colour and what it does when a player raises the draw distance. The whole cutscene uses it.
+
+To change the fog partway through, click the **plus** in that window. It adds a **Fog** clip at the playhead on the Scene lane. Pick the clip to set its colour, and drag its end to blend over more frames. The fog stays as set until the next Fog clip.
+
+The **Light shafts** rows set the level's sunlit haze, used in its cutscenes and mission alike.
 
 ### Actors
 
@@ -74,7 +84,7 @@ To track it, pick the camera and click **Aim**.
 
 Chapter and custom levels have **Opening crawl** in the Cutscene list:
 
-- Write the **chapter line**, **title** and **story text**; a blank line starts a paragraph. Unsupported characters are left out.
+- Write the **Chapter** line, the **Title** and the story **Text**; a blank line starts a paragraph. Unsupported characters are left out.
 - Pick the **planet**, or right-click the backdrop to use your own image.
 - With the pencil on, **Camera** poses the camera; drag the fly-by ships' route points.
 

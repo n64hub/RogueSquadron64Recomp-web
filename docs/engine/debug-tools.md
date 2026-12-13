@@ -8,10 +8,10 @@ Crash and hang dumps are in [debugging-with-visual-studio.md](debugging-with-vis
 | --- | --- | --- |
 | Unit tests | `cmake --build build --config Release --target rs64_unit_tests` | Host, co-op mod and relay server logic, plus `style_check` |
 | Separate unit tests | `cmake --build build --config Release --target <name>` | `touch_input_test`, `video_config_test`, `transition_gate_test`, `input_bindings_test`, `fault_guard_test` |
-| Smoke test | `python -I tools/debug/smoke/smoke.py run`, then `compare` | Screenshots, game state, frame rate, memory and chase camera against a baseline run |
+| Smoke test | `python -I tools/debug/smoke/smoke.py run`, then `compare` | Screenshots, game state, frame rate, memory and chase camera against a baseline run, and RetroAchievements triggers |
 | Replay hashes | `tools/debug/recordings/run-replays.ps1` (`run-replays.sh` on Linux) | Each mission recording still plays out the same, frame hash by frame hash |
 | Explorer | `node tools/web/rs64-explorer/tests/run_all.mjs` | The RS64 Explorer's library and pages, without the game |
-| Modding docs | `node tools/web/rs64-explorer/tests/test_e2e_docs.mjs <rom.z64>` | Each wiki and guide example done as its page says (in the Explorer by clicking), installed into a copy of the Release game in `build/E2E` and played; logs in `dumps/e2e/`. Add a scenario per new example |
+| Modding docs | `node tools/web/rs64-explorer/tests/test_e2e_docs.mjs <rom.z64>` | Each wiki and guide example done as its page says (in the Explorer by clicking), installed into a copy of the Release game in `build/E2E` and played; logs in `dumps/e2e/`. A scenario's steps are the page's numbered list word for word, so changing a page's steps means changing its scenario, and a new list needs one. `--check` compares only the text, without the ROM (`run_all.mjs` runs it, with `test_doc_labels.mjs`, which looks for every control the wiki names in the Explorer) |
 | Explorer recipes | `node tools/web/rs64-explorer/tests/test_e2e_recipes.mjs <rom.z64>` | Each recipe in `tests/recipes.mjs` made in the Explorer, exported and played the same way: every file it exports shows as used in the game's log, and the mission starts with nothing skipped |
 
 Both game suites take `--only <name,...>`, `--config Debug` (plays the Debug build, so a crash's `av_rva` symbolizes against `build/Debug`) and `--platform linux`, which plays the Linux build: natively on Linux, or from Windows the WSL Release build in `~/rs64-build-release`, as the smoke suite runs it.
@@ -33,13 +33,15 @@ The separate tests are `EXCLUDE_FROM_ALL` targets, built and run one at a time f
 
 ### Smoke test
 
+**A full run is long:** about 30 minutes for each platform (Windows 32, Linux through WSL 37, the Android emulator over 30), so all three take close to two hours. Limit it with `--sections` and `--filter` while iterating.
+
 `smoke.py run` stages the Release exe in `build/Smoke`, runs every target in [manifest.toml](../../tools/debug/smoke/manifest.toml) with a pinned profile and save (never yours), and writes `dumps/smoke/<tag>/<platform>/`. `compare` checks that against `dumps/smoke/baseline` and writes `results.js` into the run folder. Open [tools/debug/smoke/report/report.html](../../tools/debug/smoke/report/report.html) for a breakdown by section, sortable by biggest change, with each image beside its baseline and its changed pixels; its picker lists every compared run. `smoke.py serve` serves the same page with every run in `dumps/smoke`, compared when you open it, so a run still going or stopped needs no `compare`. Make a new baseline with `run --tag baseline`. A difference that is understood but not fixed goes in `[[known]]` at the end of the manifest, with its reason: the report then shows it as known instead of failed, and the row still fails for any problem no entry explains.
 
 On Windows, `run` also writes the shader combinations every launch drew to `shader_combos_seen.txt` and those missing from [tools/d3d11/shader_combos.txt](../../tools/d3d11/shader_combos.txt) to `shader_combos_missing.txt`, and prints both counts. Append the missing lines to that list so release builds precompile them.
 
 | Section | What it captures | Fails when |
 | --- | --- | --- |
-| `levels` | Each level's mission frames | Over 0.05% of pixels change, or the player, camera, wingmen or NPCs move |
+| `levels` | Each level's mission frames | Over 2.5% of pixels change, or the player or camera moves over 1 unit (enemies and wingmen drift from run to run, so only the picture checks them) |
 | `changes` | Each setting changed mid-mission, against an unchanged run | As `levels`; a `sim` setting is only compared with its own baseline |
 | `menus` | Each menu path | Over 0.05% of pixels change, or the game state differs |
 | `pause` | Every pause-page setting through each value | As `menus` |
@@ -47,9 +49,11 @@ On Windows, `run` also writes the shader combinations every launch drew to `shad
 | `perf` | Each `video-presets/` preset at real speed | Average frame time grows over 15% |
 | `memory` | Private bytes at the same mission frame over six replays of level 3 | Median growth per replay from the third on is over 16 MB |
 | `camera` | Chase-camera distance per craft at each frame rate | Mean distance differs from the 30 fps run by over 5% |
+| `achievements` | The RetroAchievements set's triggers in each mission recording, replayed with the level's medal cleared | A run triggers other achievements than its `expect` list in the manifest |
 
 - `--sections` and `--filter` (folder names, such as `level03`) narrow a run. Images of targets you didn't run show as "not in this run", and `compare` exits non-zero because of them. An image only the current run has shows as "new".
 - A crash, assertion or SEH line in the game log fails its target and leaves `faults.txt`. A target that fails to run leaves `error.txt`.
+- `achievements` signs the retroachievements mod in with the `login.json` that `RS64_RA_LOGIN` names (one the mod wrote after a sign-in) and skips without it. A replay keeps the mod spectating, so nothing reaches the account. It runs on Windows only.
 - `memory` takes the median because level 3 steps up once by about 64 MB, on the third or fourth replay, when the GPU allocator adds a block that it then keeps. A leak grows on every replay.
 - The default platform is the host's own: `windows` on Windows, `linux` on Linux, where it runs `build/Release` natively. From Windows, `--platforms linux,android,pi` runs the WSL build, the installed APK or the Pi over ssh, each configured with the MCP bridge on. `memory` runs only on the host's own game (on Linux it reads resident plus swapped memory from `/proc`), and from Windows `perf` runs on WSL only when named in `--sections`, since its frame rates go through Dozen. On Windows two games, each in its own copy of the game folder, play half the levels at once. The WSL game draws on a hidden Xvfb display (install `xvfb` in WSL), so it never takes focus. Set `RS64_WSL_SHOW=1` to see its window.
 

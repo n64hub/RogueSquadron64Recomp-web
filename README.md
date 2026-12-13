@@ -90,7 +90,7 @@ A static recompilation of **Star Wars: Rogue Squadron** (USA v1.0) for the N64 b
 - **Widescreen:** extends the screen (and camera FOV) beyond the old 4:3 aspect ratio.
 - **Longer draw distance:** see much farther away by up to 8x the original, set with the DRAW DISTANCE slider in Display Settings. [Has some caveats](#draw-distance-caveats).
 - **Frame Interpolation:** smooths the game's native ~30 fps to match your monitor's refresh rate.
-- **Support for Texture packs:** RT64 texture-replacement packs load at startup.
+- **Support for Texture packs:** RT64 texture-replacement packs load at startup ([how to use or make one](docs/guides/modding.md#texture-packs)).
 - **Ray Tracing Support:** reflections, shadows, dynamic lights from lasers and explosions, and light shafts through fog. [Has some caveats](#ray-tracing-caveats).
 - **60+ FPS:** run the game beyond the original's *near* 30 FPS limitations and use Vulkan to take it even higher.
 - **VR Support:** completely immerse yourself in the game, viewing it like never before using OpenXR.
@@ -100,7 +100,7 @@ A static recompilation of **Star Wars: Rogue Squadron** (USA v1.0) for the N64 b
 - **Keyboard and mouse:** fly with the mouse and fire with the mouse buttons.
   - **Menu navigation with the Mouse:** ability to seamlessly select and control menu navigation exclusively with the mouse via cursor placement, LMB (Start) & RMB (Back)
 - **Gamepads:** any SDL-supported controller works, with gamepad lightbar support.
-  - **Gyro aiming:** turn on **GYRO STEERING** in Game Settings to aim by moving the controller. Tested on a DualSense; Steam Deck and Switch Pro are untested.
+  - **Gyro aiming:** turn on **GYRO STEERING** in Flight Settings to aim by moving the controller. Tested on a DualSense; Steam Deck and Switch Pro are untested.
 - **Flight sticks and H.O.T.A.S.:** use the throttle lever to set your speed, and twist or rudder roll.
 - **Rumble:** the game's own Rumble Pak effects play on gamepads and force-feedback joysticks. Fully adjustable in `roguesq_input.json`.
 - **Full rebinding:** press **F6** in-game to rebind actions, change sensitivity, adjust deadzones, and rumble settings OR use the [Controls Menu Mod](#mods). See [Controls](#controls).
@@ -117,7 +117,7 @@ A static recompilation of **Star Wars: Rogue Squadron** (USA v1.0) for the N64 b
   - See [docs/guides/multiplayer.md](docs/guides/multiplayer.md) for more details.
 - **Ways to connect:** there is no official server. See [docs/guides/co-op-setup.md](docs/guides/co-op-setup.md) for more details.
   - **Direct:** works over LAN (with automatic discovery) and over the internet (with UPnP port forwarding).
-  - **Wi-Fi Direct (Windows 10+, Linux, Android 10+):** play with no router. When there's no shared network, a nearby player who picks JOIN GAME joins the host's own Wi-Fi network automatically. (Android will ask to allow it) Linux needs NetworkManager and only hosts when it isn't already on a Wi-Fi network. Hosting on Linux or Android is untested. macOS doesn't support Wi-Fi Direct (macOS uses 'Network Sharing').
+  - **Wi-Fi Direct (Windows 10+, Linux, Android 10+):** play with no router. When there's no shared network, a nearby player who picks JOIN GAME joins the host's own Wi-Fi network automatically. (Android will ask to allow it) Linux needs NetworkManager and only hosts when it isn't already on a Wi-Fi network. macOS doesn't support Wi-Fi Direct (macOS uses 'Network Sharing').
   - **Steam, using the `steam-relay` mod (Desktop ONLY):** with Steam running, HOST GAME lists your game on Steam, and JOIN GAME shows the open games to pick from (locked ones ask for their password). Steam sees the game as Spacewar (app id 480).
   - **Self-hosted relay server:** anyone can run `rs64_relay`, a small console server for Windows and Linux, and players type its address into the MULTIPLAYER address box, just like a friend's IP. The game remembers the server, HOST GAME lists games there and JOIN GAME shows them. Setup is in [docs/guides/relay-server.md](docs/guides/relay-server.md).
 - **Setup notes:**
@@ -141,7 +141,11 @@ A static recompilation of **Star Wars: Rogue Squadron** (USA v1.0) for the N64 b
   - **Larger Object Pool:** doubles the number of ships, lasers, and explosions the game can track at once, so busy missions stop resetting pooled objects.
   - **Long Tow Cable:** the snowspeeder's tow cable is long enough to wrap an AT-AT several times.
   - **Quit Prompt:** a prompt in the main menu asking if you want to quit.
+  - **RetroAchievements:** earn the game's [RetroAchievements](https://retroachievements.org) set in softcore, with an ACHIEVEMENTS page on the main menu to sign in and see the list. Cheat, level and ship mods stop achievements counting while they are on ([which mods count](docs/guides/modding.md#mods-and-achievements)).
+    - **Recomp Achievements** are separate and built into the game, no mod needed: started from [RecompLauncher](https://recompstore.com), the game sends the same achievements and its speedrun times to the launcher, which shows and keeps them.
+  - **Discord Rich Presence:** shows the mission and craft you are flying on your Discord profile while Discord is running.
   - **Invincibility:** your craft takes no damage. (Off by default)
+  - **Always Gold Medals:** every completed mission earns a gold medal. (Off by default)
   - **Any Craft, Any Mission:** fly any ship on any level. (Off by default)
 
 ## Running
@@ -161,7 +165,7 @@ Actions are for the game's default **Luke** controller setting. The other contro
 | Steer | <kbd>↑</kbd>,<kbd>↓</kbd>,<kbd>←</kbd>,<kbd>→</kbd> (<kbd>A</kbd>/<kbd>D</kbd> turns) | Mouse X/Y | Analog stick | Left stick | Stick X/Y | LS |
 | Fire blasters | <kbd>Space</kbd> | <kbd>LMB</kbd> | B | A (South) | Button 1 (trigger) | A |
 | Fire secondary | <kbd>Alt</kbd> | <kbd>RMB</kbd> | C-Left | B (East) | Button 2 | B |
-| Fire mode | <kbd>X</kbd> | — | C-Down | Y (North) | Button 6 | R1 (Click down) |
+| Fire mode | <kbd>X</kbd> | — | C-Down | Y (North) | Button 6 | R1 |
 | Thrust | <kbd>W</kbd> | — | A | Right trigger | Button 3 | R2 |
 | Brake | <kbd>S</kbd> | — | Z | Left trigger | Button 4 | L2 |
 | Speed (positional) | — | — | — | — | Throttle lever | — |
@@ -170,7 +174,7 @@ Actions are for the game's default **Luke** controller setting. The other contro
 | Cockpit | <kbd>C</kbd> | — | D-Pad Up | D-Pad Up | — | — |
 | Standard | <kbd>V</kbd> | — | D-Pad Down | D-Pad Down | — | — |
 | Close view | <kbd>B</kbd> | — | D-Pad Right | D-Pad Right | — | — |
-| Switch view | <kbd>N</kbd> | — | L | Back | Button 8 | L1 (Click down) |
+| Switch view | <kbd>N</kbd> | — | L | Back | Button 8 | L1 |
 | Look around | <kbd>Q</kbd> | — | C-Up | Left shoulder | Hat | — |
 | Drop camera | <kbd>Z</kbd> | — | D-Pad Left | D-Pad Left | — | — |
 | Confirm (Menu) | <kbd>Enter</kbd> / <kbd>Space</kbd> | — | A | A | Button 3 | A |
@@ -198,11 +202,11 @@ Actions are for the game's default **Luke** controller setting. The other contro
 - **DualSense Adaptive Trigger Support:** Ship speed affects the resistance of the Thrust & Brake triggers. Brake trigger becomes *resistive* if the speed is beyond cruising speed. Thrust trigger becomes *resistive* if at cruise speed or less.
 
 > [!TIP]
-> When binding the throttle, move the lever to the opposite position, click **Rebind** on 'Throttle', then push/pull it forward/back.
+> To bind a throttle, pull the lever all the way back, click **Rebind** next to **THROTTLE**, then push it all the way forward.
 >
-> Twist grip or rudder pedals can do one of two things depending on how you bind them. Bind them to **StickLeft/StickRight** and they'll add to `stick X` since inputs on the same stick direction add together.
+> Twist grip or rudder pedals can do one of two things depending on how you bind them. Bind them to **TURN LEFT/TURN RIGHT** and they'll add to `stick X` since inputs on the same stick direction add together.
 >
-> Bind them to **RollLeft/RollRight** and they'll give a dedicated roll axis. Hold the 'Roll' button then twist to roll.
+> Bind them to **ROLL LEFT/ROLL RIGHT** and they'll give a dedicated roll axis. Hold the **ROLL** button then twist to roll.
 
 #### Function Hotkeys
 
@@ -493,7 +497,7 @@ adb install -r app\build\outputs\apk\release\RogueSquadron64Recomp-release.apk
 - **ROM:** on first launch the system file picker asks for `rogue_squadron.z64` (`.v64` and `.n64` also work); the ROM is checked and imported once. (Pushing it to `/sdcard/Android/data/com.rs64recomp.app/files/` with `adb push` also works.)
 - **Touch Controls:** on by default, tap menu buttons directly, swipe carousels, and fly with a virtual stick and N64-style buttons. A paired gamepad will hide the touch overlay.
   - Move and resize the touch buttons by using the gear button in the bottom left corner of the screen when navigating menus or by selecting **TOUCH LAYOUT** (Requires [touch-layout](mods/touch-layout) mod) in the pause menu.
-  - **GYRO STEERING** (Requires [gyro-toggle](mods/gyro-toggle) mod) in Game Settings turns on tilt steering to allow for fine mouse-like aiming.
+  - **GYRO STEERING** (Requires [gyro-toggle](mods/gyro-toggle) mod) in Flight Settings turns on tilt steering to allow for fine mouse-like aiming.
   - Touch settings live in `roguesq_touch.json`.
 - **Mods:** the APK will build and include the mods listed under `android` in [mods/platforms.json](mods/platforms.json) installing them into the app's `mods/` folder.
 - **Debugging:** logs go to logcat under the tag `RS64` (the `Logcat (Android)` task filters it). Environment variables go one `NAME=VALUE` per line in `roguesq_env.txt` in the app's files folder.
@@ -501,7 +505,6 @@ adb install -r app\build\outputs\apk\release\RogueSquadron64Recomp-release.apk
 ### macOS
 
 > [!IMPORTANT]
-> ***Untested* on a Mac.**
 >
 > The release has a universal `RogueSquadron64Recomp.app` (Apple Silicon and Intel, macOS 11+) cross-built from Windows with compiled Metal shaders.
 >
@@ -548,10 +551,9 @@ for the change detection that rides on it, with its late copy so a list doesn't 
 > [!IMPORTANT]
 > Tested on a Quest 2 over Meta Horizon Link.
 
-- **Build:** configure with `-DRS64_OPENXR=ON`. VR needs the Vulkan renderer.
+- **Build:** the Windows x64, Windows x86 and Linux x64 releases include VR. To build it yourself, configure with `-DRS64_OPENXR=ON`. VR needs the Vulkan renderer.
 - **Start:** launch with `--preset vr` to use the [vr video preset](video-presets/vr/roguesq_video.json), which starts in the headset with settings that hold the headset's frame rate. Without a headset or runtime the game starts flat.
 - **Headsets:** choosing the OpenXR runtime, SteamVR and Vive setup, and the Index and Vive controller layouts are in [VR headsets](docs/guides/building-all-platforms.md#what-players-need).
-- **Your size:** push the right thumbstick up to grow or down to shrink until the cockpit feels right. Missions, the menus' 3D scenes (the hangar) and cutscenes each keep their own size, saved as `vrScale`, `vrScaleMenus` and `vrScaleCutscenes`.
 - Missions, cutscenes and SELECT LEVEL are in stereoscopic 3D while the menus and results screens show on a virtual screen in front of you.
 
 The [Meta VR CLI](https://github.com/meta-quest/agentic-tools) (`metavr`) is instrumental in fixing and debugging VR issues. Its `metavr xrsim` commands drive the **Meta XR Simulator**, a headset stand-in that runs the real OpenXR path on the desktop. An agent can start the simulator, pick a device and refresh rate, and launch the game against it, then capture frames and read logs without anyone wearing a headset.
@@ -601,9 +603,10 @@ Once your agent is set up, tasks that would've taken weeks/months/years to do ca
 
 Here's a list of MCPs that could be useful for this project:
 
-- [rs64-mcp](docs/engine/rt64-mcp.md): lets an agent launch the game, pause on an exact frame, and inspect draws, textures, framebuffers, RDRAM and take screenshots. Built into Debug by default. For Release, configure with `-DRS64_MCP=ON` or run the VS Code task "Build: RogueSquadron64Recomp (Release, MCP)"
+- [rs64-mcp](docs/engine/rt64-mcp.md): lets an agent launch the recomp, pause on an exact frame, and inspect draws, textures, framebuffers, RDRAM, take screenshots, and many more. Built into Debug by default. For Release, configure with `-DRS64_MCP=ON` or run the VS Code task "Build: RogueSquadron64Recomp (Release, MCP)"
 - [renderdoc](https://github.com/Linkingooo/renderdoc-mcp): Requires [RenderDoc source code](https://github.com/baldurk/renderdoc) and [Python 3.11](https://www.python.org/downloads/) to compile the `renderdoc.pyd` that this MCP needs; the `.pyd` loads only in the Python version it was built with, so the MCP server must run on that same 3.11
 - [windows-screenshot-mcp-server](https://github.com/MikeSemicolonD/windows-screenshot-mcp-server): Requires [Go 1.25.2](https://go.dev/dl/)
+- [playwright](https://playwright.dev/): used to setup and perform e2e tests for any web/browser pages and tools.
 
 > [!CAUTION]
 > Screenshot usage using `windows-screenshot-mcp-server` or `rs64-mcp` can be finicky.
@@ -622,13 +625,19 @@ Here's a list of MCPs that could be useful for this project:
 
 ## Contributors / Testers
 
-- **[terminalcommand](https://github.com/terminalcommand)**: Assisted in improving the Linux build process, fixed missing tool calls in the CMakeLists, fixed Wayland crashes on Linux and added borderless fullscreen argument.
+- **[terminalcommand](https://github.com/terminalcommand)**: Assisted in improving the Linux build process, fixed missing tool calls in the CMakeLists, fixed Wayland crashes on Linux, added borderless fullscreen argument and fixed deadlocks and development tooling for MacOS 26.2.
 
 - **[gpeter12](https://github.com/gpeter12)**: Helped to test and verify that the recomp. works on Linux Mint 22.3 - Cinnamon 64-bit in addition to testing and verifying the 'setup.sh' to improve the build process for both developers & non-developers.
 
 - **[nandologia](https://github.com/nandologia)**: Tested and verified that the recomp works in Batocera, tested the multiplayer co-op component with Batocera and Mint together and provided fixes for segfaults and black screens.
 
 - **[AdrienMariez](https://github.com/AdrienMariez)**: Field tested RS64 Explorer Web Tool, finding issues, suggesting QOL features and helping to improve the workflow overall.
+
+- **[OmskInfo](https://github.com/OmskInfo)**: For testing and bringing in MacOS Big Sur support with additional graphics fixes.
+
+- **[straightxedge09](https://github.com/straightxedge09)**: For testing on MacOS and reporting issues related to mod loading.
+
+- **[guy0nAbuffal0](https://github.com/guy0nAbuffal0)**: For reporting and testing a fix for PowerVR that negatively affected Android users.
 
 ## Acknowledgements
 

@@ -195,9 +195,9 @@ const TYPES = {
   point: { color: 0x9ad0ff, label: 'Menu points', icon: 'circle', tip: 'Front-end spots: hangar camera starts and bridge scene points' },
   3: {
     color: 0x4ac0e8,
-    label: 'Unassigned paths',
+    label: 'Unused paths',
     icon: 'cross',
-    tip: 'Flight paths nothing flies yet'
+    tip: 'Flight paths no unit in the level flies, directly or through another path'
   },
   6: { color: 0x9aa3b5, label: 'Other regions', icon: 'zother', tip: 'A region whose purpose isn\'t known yet' },
   zhi: { color: 0x8a7cff, label: 'High-detail regions', icon: 'zhi', tip: 'Evens out small bumps in the ground here when the level loads, which also changes collision' },
@@ -282,7 +282,7 @@ const SUBTYPES = {
   0x1E: 'Missile turret',
   0x1F: 'AT-ST',
   0x20: 'Spawn trigger',
-  0x21: 'Stationary NPC spawn',
+  0x21: 'Scripted ship',
   0x22: 'Trigger',
   0x23: 'Trigger',
   0x24: 'Shuttle',
@@ -367,8 +367,74 @@ const icon = (t) => iconImg('markers/' + t.icon, '#' + t.color.toString(16).padS
 const canvas = $('view');
 const renderer = new THREE.WebGPURenderer({ canvas, antialias: true });
 
+// Three gives every drawn object several small uniform buffers of its own, and Direct3D rounds each one up to 64 KB: a level came to over half a gigabyte.
+// Here they are slots in shared 1 MB buffers. Three drops its buffers without destroying them, so a slot is free again once its stand-in is collected.
+function shareUniformBuffers(device)
+{
+  if (!device)
+    return;
+
+  const PAGE = 1 << 20;
+  const align = Math.max(256, device.limits.minUniformBufferOffsetAlignment);
+  const usage = window.GPUBufferUsage.UNIFORM | window.GPUBufferUsage.COPY_DST;
+  const slots = new WeakSet();
+  const free = new Map();
+  const dropped = new FinalizationRegistry((s) => (free.get(s.room) ?? free.set(s.room, []).get(s.room)).push(s));
+  const createBuffer = device.createBuffer.bind(device);
+  const createBindGroup = device.createBindGroup.bind(device);
+  const writeBuffer = device.queue.writeBuffer.bind(device.queue);
+  let page = null;
+  let used = 0;
+
+  const take = (room) => {
+    const old = free.get(room)?.pop();
+
+    // A new buffer starts as zeros, and three counts on it.
+    if (old)
+    {
+      writeBuffer(old.buffer, old.offset, new Uint8Array(room));
+
+      return old;
+    }
+
+    if (!page || used + room > PAGE)
+    {
+      page = createBuffer({ label: 'shared uniforms', size: PAGE, usage });
+      used = 0;
+    }
+
+    used += room;
+
+    return { buffer: page, offset: used - room, room };
+  };
+
+  device.createBuffer = (d) => {
+    if (d.usage !== usage || d.mappedAtCreation || d.size > 16384)
+      return createBuffer(d);
+
+    const at = take(Math.ceil(d.size / align) * align);
+    const slot = { at, size: d.size };
+
+    slots.add(slot);
+    dropped.register(slot, at);
+
+    return slot;
+  };
+
+  device.createBindGroup = (d) => createBindGroup({
+    ...d,
+    entries: d.entries.map((e) => {
+      const slot = e.resource?.buffer;
+
+      return slots.has(slot) ? { ...e, resource: { buffer: slot.at.buffer, offset: slot.at.offset, size: slot.size } } : e;
+    })
+  });
+
+  device.queue.writeBuffer = (b, offset, ...data) => (slots.has(b) ? writeBuffer(b.at.buffer, b.at.offset + offset, ...data) : writeBuffer(b, offset, ...data));
+}
+
 // Not awaited at top level, so the ROM picker is live immediately; loading waits on it instead.
-const ready = renderer.init();
+const ready = renderer.init().then(() => shareUniformBuffers(renderer.backend.device));
 
 // The N64 lights and blends straight in display space; skipping sRGB conversion keeps translucent glass/light shafts as faint as in-game.
 THREE.ColorManagement.enabled = false;
@@ -840,7 +906,7 @@ Promise.all([ready, scriptsLoaded]).then(() => renderer.setAnimationLoop(() => {
 // The level's stats when viewing; while editing, the selected or hovered object's details in the side box instead.
 function hud()
 {
-  const o = (editMode === 'objects' || editMode === 'events') && (editHovered ?? sel?.o);
+  const o = pickMode() && (editHovered ?? sel?.o);
   const rows = o ? editHudRows(o) : (editMode ? [] : Object.entries(stats));
 
   hudBox($('hud'), editMode ? [] : rows);
@@ -1658,7 +1724,7 @@ function describe(it)
   }
 
   if (it.type === 3)
-    return it.users?.length ? listed('Path followed by', it.users) : (it.pathKind ? `Path with no NPC naming it; grouped with ${TYPES[it.pathKind].label.toLowerCase()} by its name` : 'Path that no NPC names (a level script may switch an NPC onto it)');
+    return it.users?.length ? listed('Path followed by', it.users) : (it.pathKind ? `Path with no NPC naming it; grouped with ${TYPES[it.pathKind].label.toLowerCase()} by its name` : 'No unit in the level flies this path, directly or through another path');
 
   if (it.type === 7)
   {
@@ -2169,6 +2235,7 @@ function applyMarkerVisibility(markers)
 
   $('optMarkers').checked = hidden < kinds.size;
   $('optMarkers').indeterminate = hidden > 0 && hidden < kinds.size;
+  findByName();
 }
 
 const LEGEND_GROUPS = [
@@ -2265,6 +2332,14 @@ function renderLegend(markers)
     sync();
   }
 
+  // The ray-traced light icons (lights.js) are not level markers, so their box stands alone.
+  const lights = elem('label', { className: 'group', title: 'Show the ray-traced light icons (their light still shows)' });
+
+  lights.innerHTML = `<input type="checkbox" id="legendLights" ${lightIconsHidden ? '' : 'checked'}><span>Ray-traced lights</span>`;
+  lights.querySelector('input').onchange = (e) => setLightIconsHidden(!e.target.checked);
+  lights.append(iconButton('lightList', 'Show the lights list', () => lightsListToggle()));
+  el.append(lights);
+
   applyMarkerVisibility(markers);
   $('legend').hidden = false;
 }
@@ -2334,7 +2409,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (editHover(e))
     return;
 
-  const hit = !e.buttons && $('info').hidden && pick(e, editMode === 'events' ? editTargets() : visibleMarkers());
+  const hit = !e.buttons && $('info').hidden && pick(e, markerMode() ? editTargets() : visibleMarkers());
   if (!hit) { tip.hidden = true; return; }
   const it = hit.object.userData.item;
   let what = describe(it);
@@ -2617,7 +2692,8 @@ canvas.addEventListener('pointerup', (e) => {
   if (levelCompose && e.button === 0 && wasClick(e, 0))
     return levelCompose.shoot();
 
-  if (e.button !== 0 || !wasClick(e, 0) || sculptActive() || lightsClick(e) || editClick(e) || cutPickActor(e))
+  // A path or object being picked for a field takes the click before a light under it does.
+  if (e.button !== 0 || !wasClick(e, 0) || sculptActive() || (!rulePathPick && lightsClick(e)) || editClick(e) || cutPickActor(e))
     return;
 
   const hit = pick(e, visibleMarkers());
@@ -2647,7 +2723,8 @@ canvas.addEventListener('pointerdown', () => (infoOpenAtPress = !$('info').hidde
 canvas.addEventListener('contextmenu', (e) => {
   e.preventDefault();
 
-  if (levelCompose)
+  // No card or pick list while something is being placed or picked in the view: the next click there belongs to that.
+  if (levelCompose || placing || rulePathPick)
     return;
 
   if (!root || !wasClick(e, 2))
@@ -2694,6 +2771,10 @@ function setRoot(obj) {
     root.traverse((o) => {
       if ((o.isMesh || o.isLine) && !o.userData.shared && !Object.values(GEO).includes(o.geometry))
         o.geometry.dispose();
+
+      // The renderer keeps what it drew, with its mesh, until the material is disposed; a material still in use is just set up again.
+      for (const m of [o.material ?? []].flat())
+        m.dispose();
     });
   }
 

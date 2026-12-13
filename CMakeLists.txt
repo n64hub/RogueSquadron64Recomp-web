@@ -113,6 +113,10 @@ if (MSVC)
     add_link_options(/guard:cf)
 endif()
 
+if (APPLE)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:-include${CMAKE_SOURCE_DIR}/include/macos/macos_libcxx_prelude.h>")
+endif()
+
 set(RT64_STATIC TRUE)
 set(RT64_SDL_WINDOW_VULKAN TRUE)
 add_compile_definitions(HLSL_CPU)
@@ -168,8 +172,10 @@ if (MSVC)
     target_compile_definitions(RecompiledFuncs PRIVATE main=rs_main)
 else()
     target_compile_definitions(RecompiledFuncs PRIVATE main=rs_main)
+    # The N64 rounds each mul.s and add.s: a fused multiply-add (aarch64 GCC and Clang default) changes game math and breaks replays and co-op against x64.
     target_compile_options(RecompiledFuncs PRIVATE
         -fno-strict-aliasing
+        -ffp-contract=off
         -Wno-unused-variable
         $<$<COMPILE_LANGUAGE:C>:-Wno-implicit-function-declaration>
         "SHELL:-include ${CMAKE_SOURCE_DIR}/include/mem_wu.h"
@@ -341,6 +347,7 @@ set(RS64_MAIN_SOURCES
     ${CMAKE_SOURCE_DIR}/src/input/input_host.cpp
     ${CMAKE_SOURCE_DIR}/src/input/touch_host.cpp
     ${CMAKE_SOURCE_DIR}/src/main/ui_panels.cpp
+    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui/backends/imgui_impl_sdlrenderer2.cpp
     ${CMAKE_SOURCE_DIR}/src/game/game_state.cpp
     ${CMAKE_SOURCE_DIR}/src/game/nav_sequencer.cpp
     ${CMAKE_SOURCE_DIR}/src/input/input_bindings.cpp
@@ -349,6 +356,7 @@ set(RS64_MAIN_SOURCES
     ${CMAKE_SOURCE_DIR}/src/input/touch_menu.cpp
     ${CMAKE_SOURCE_DIR}/src/input/touch_config.cpp
     ${CMAKE_SOURCE_DIR}/src/video/video_config.cpp
+    ${CMAKE_SOURCE_DIR}/src/video/hdr_display.cpp
     ${CMAKE_SOURCE_DIR}/src/game/menus/menu_config.cpp
     ${CMAKE_SOURCE_DIR}/src/game/menus/controls_menu.cpp
     ${CMAKE_SOURCE_DIR}/src/game/menus/mods_menu.cpp
@@ -376,6 +384,10 @@ set(RS64_MAIN_SOURCES
     ${CMAKE_SOURCE_DIR}/src/host_api/host_api.cpp
     ${CMAKE_SOURCE_DIR}/src/host_api/host_api_game.cpp
     ${CMAKE_SOURCE_DIR}/src/game/builtin_hooks.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/achievements_block.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/banner.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/launcher_events.cpp
+    ${CMAKE_SOURCE_DIR}/src/main/recomp_launcher.cpp
     ${FACTOR5_BOOT_C}
     ${MUSYX_AUDIO_C}
     $<$<PLATFORM_ID:Windows>:${CMAKE_SOURCE_DIR}/src/main/app.rc>
@@ -525,6 +537,7 @@ target_include_directories(RogueSquadron64Recomp PRIVATE
     ${CMAKE_SOURCE_DIR}/lib/N64ModernRuntime/librecomp/include
     ${CMAKE_SOURCE_DIR}/lib/rt64/src
     ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib
+    ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/imgui
     ${CMAKE_SOURCE_DIR}/lib/rt64/src/contrib/hlslpp/include
 )
 
@@ -540,6 +553,11 @@ if (MSVC)
     # The src/ overrides redefine RecompiledFuncs/runtime symbols; the first definition wins. Masks accidental duplicates too.
     target_link_options(RogueSquadron64Recomp PRIVATE /FORCE:MULTIPLE)
 elseif (APPLE)
+    # Code mods patch game functions in __TEXT: it must be writable and the signature must allow changed pages.
+    add_custom_command(TARGET RogueSquadron64Recomp POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:RogueSquadron64Recomp> -DENTITLEMENTS=${CMAKE_SOURCE_DIR}/tools/release/macos/entitlements.plist
+            -P ${CMAKE_SOURCE_DIR}/tools/release/macos/sign_exe.cmake
+        VERBATIM)
 else()
     # GNU ld equivalent of /FORCE:MULTIPLE.
     target_link_options(RogueSquadron64Recomp PRIVATE -Wl,--allow-multiple-definition)
@@ -592,7 +610,7 @@ if (WIN32)
     if (DEFINED ENV{SDL2_VERSION})
         set(SDL2_VERSION $ENV{SDL2_VERSION})
     else()
-        set(SDL2_VERSION "2.30.3")
+        set(SDL2_VERSION "2.32.10")
     endif()
     FetchContent_Declare(sdl2
         URL https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-VC.zip
@@ -675,6 +693,11 @@ if (NOT ANDROID AND NOT EMSCRIPTEN AND EXISTS "${STEAMWORKS_SDK_DIR}/public/stea
 elseif (NOT ANDROID AND NOT EMSCRIPTEN)
     message(STATUS "steam-relay mod not built: no Steamworks SDK at ${STEAMWORKS_SDK_DIR}")
 endif()
+# The retroachievements mod (every platform but the browser, which can't load native mods).
+if (NOT EMSCRIPTEN)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/mods/retroachievements ${CMAKE_BINARY_DIR}/retroachievements EXCLUDE_FROM_ALL)
+    add_dependencies(RogueSquadron64Recomp retroachievements)
+endif()
 
 # Stage the desktop mods listed in mods/platforms.json next to the exe. The user's own mod folders there are left alone.
 # Native mods built by this CMake (multiplayer-native) are staged from build/built_mods/<Config>; a relink restages here, a rebuild of the library alone restages from its own POST_BUILD.
@@ -707,7 +730,7 @@ if (WIN32)
             "$<TARGET_FILE_DIR:RogueSquadron64Recomp>/dxil.dll"
             "$<TARGET_FILE_DIR:RogueSquadron64Recomp>/dxcompiler.dll"
             "${RS64_DIST_DIR}"
-        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/mods -DDST=$<IF:$<CONFIG:Release>,${RS64_DIST_DIR}/mods,> -DPLATFORM=desktop
+        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/mods -DDST=$<IF:$<CONFIG:Release>,${RS64_DIST_DIR}/mods,> -DPLATFORM=desktop -DCLEAN=ON
             -DBUILT=${RS64_BUILT_MODS_DIR}/$<CONFIG>
             -P "${CMAKE_SOURCE_DIR}/tools/mods/stage_mods.cmake"
         COMMENT "Assembling clean Release folder in ${RS64_DIST_DIR} (Release only)"

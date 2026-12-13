@@ -6,7 +6,7 @@ extern "C" {
 #endif
 
 // Bump only when a field is appended to rs64_host_api; existing fields never change.
-#define RS64_HOST_API_VERSION 12
+#define RS64_HOST_API_VERSION 14
 
 // A hook handler returns CONTINUE to fall through to the game's code, RETURN to make the hooked function return now (set ctx->r2 first if it returns a value).
 enum { RS64_HOOK_CONTINUE = 0, RS64_HOOK_RETURN = 1 };
@@ -81,6 +81,8 @@ typedef enum rs64_hook_id {
     RS64_HOOK_ATST_FIRE = 58,            // spawnPlayerAtStCannonFire entry: a walker fires one gun; a0 = the walker's block (+0x30 its model, +0x72 its NPC slot), a1 = the gun (0 its model node "a", else node "b"); RETURN skips the shot
     RS64_HOOK_DAT_SPAWN = 59,            // setupNpcUpdateFunctions entry: a DAT record's unit spawns, at level load or when grid streaming brings it in range (including a destroyed unit's record it queued again); a0 = the record (+0 its type, +6 its NPC slot once spawned); RETURN skips the spawn
     RS64_HOOK_MISSION_FRAME_CAMERA = 60, // runInMissionFrame 0x800FAAC4: the simulation has run and the cameras are about to read their target nodes (view 0's at *(0x80138D1C), matrix at +0x28); the target may be edited. Never RETURN (mid-function)
+    // v14
+    RS64_HOOK_LOGIC_FRAME = 61,          // submitGfxFrame entry: once per game frame in every state, on the thread that ran the frame's logic, once it is done. Game state read here is whole; RS64_HOOK_FRAME runs on the retrace thread alongside the logic
     RS64_HOOK_COUNT
 } rs64_hook_id;
 
@@ -192,6 +194,8 @@ typedef struct rs64_host_api {
     // v12: turns and moves the drawn view relative to the game's camera: yaw left and pitch up in degrees, offset in game camera axes and units (x right, y down, z forward); all zero = the game's own view. It lasts until changed.
     // It moves only what is drawn: the game still culls and aims from its own camera, so a large turn shows the edge of what the game drew, and replays stay exact. Ignored while a VR headset or ROGUESQ_VR_FAKE_YAW drives the view. Any thread.
     void (*camera_view)(float yaw_degrees, float pitch_degrees, const float offset[3]);
+    // v13: a banner at the top of the window: one line of text and the 32x32 image at image_path (a PNG or JPEG file, scaled; NULL or unreadable shows text only) for seconds, after any queued before it. Any thread. 0 queued, -1 for empty text or seconds <= 0.
+    int (*banner)(const char* text, const char* image_path, float seconds);
 } rs64_host_api;
 
 // Mods dispatch after the built-ins, in mod-load order. During rs64_mod_init `call` and `yield` have no usable game ctx and init runs inside rs64_hook's static initializer (yielding can deadlock other game threads entering rs64_hook): do not use them there (alloc is fine).

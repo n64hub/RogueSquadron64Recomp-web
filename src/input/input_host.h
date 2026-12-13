@@ -37,6 +37,7 @@ namespace rs64::app {
     extern std::atomic<bool> g_show_controls;
     extern std::atomic<bool> g_show_fps;
     extern std::atomic<bool> g_mouse_capture;
+    extern std::atomic<bool> g_window_focused;
     // F8 with the fake VR head on: mouse motion turns the head instead of steering.
     extern std::atomic<bool> g_vr_mouse_look;
     // Mouse motion in pixels since the last call, while g_vr_mouse_look is on.
@@ -62,6 +63,13 @@ namespace rs64::app {
     std::string hotkey_key(rs64::input::Hotkey h);
 
     void poll_input();
+    void apply_fullscreen_if_requested();
+
+    // SDL text input starts and stops only on the main thread: on macOS a call from the game thread deadlocks AppKit. Each user sets its bit from any thread, and update_gfx applies the result.
+    enum class TextInputUser : uint32_t { MenuWheel = 1u << 0, HostApi = 1u << 1, ImGui = 1u << 2 };
+    void request_text_input(TextInputUser user, bool on);
+    void apply_text_input_if_requested();
+
     bool get_n64_input(int controller_num, uint16_t* buttons, float* x, float* y);
     void set_rumble(int controller_num, bool on);
     ultramodern::input::connected_device_info_t get_connected_device_info(int controller_num);
@@ -92,6 +100,7 @@ namespace rs64::app {
     rs64::touch::AccountScreen touch_account_screen();
     bool touch_menu_hits_allowed();
     rs64::touch::TapAction touch_menu_tap(float x, float y);
+    uint64_t touch_menu_page();
     bool mouse_menu_context(rs64::touch::Context ctx);
     void window_size(float* w, float* h);
 

@@ -148,6 +148,10 @@ struct Bindings {
     // Fraction of each gamepad half-axis ignored (joysticks have their own per device).
     float pad_deadzone      = 0.15f;
 
+    // FLIGHT SETTINGS' INVERT X / Y: flip the steering stick from every device while flying.
+    bool  flight_invert_x   = false;
+    bool  flight_invert_y   = false;
+
     float throttle_cruise   = 0.5f;   // throttle position [0,1] that gives the craft's cruise speed
 
     // DualSense trigger resistance [0,1] for thrust/brake feel; 0 turns it off.
@@ -247,7 +251,8 @@ uint16_t menu_fixed_mask(const RawState& s, bool esc_is_start = false);
 uint16_t menu_buttons(uint16_t bound, uint16_t fixed);
 
 // Which inputs a rebind capture takes: anything (the F6 window), or one device's. Mouse motion never binds. With clear_keys, Delete and Backspace clear the binding instead.
-struct CaptureFilter { bool any = true; Device device = Device::Keyboard; bool clear_keys = false; };
+// lever: axes only, bound as soon as one moves, since a throttle lever stays where it is pushed and never releases.
+struct CaptureFilter { bool any = true; Device device = Device::Keyboard; bool clear_keys = false; bool lever = false; };
 
 bool capture_accepts(const CaptureFilter& f, const Source& s);
 

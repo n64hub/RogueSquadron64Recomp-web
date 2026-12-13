@@ -12,6 +12,50 @@ const FOG_REACH = [
 const rgbHex = (c) => '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
 const hexRgb = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16));
 
+const DEG = Math.PI / 180;
+
+// A level's sun as the Sun sliders show it: from (degrees round the map), up (degrees above the horizon) and strength against the level's
+// own sun. The sun lights the terrain (baked when the level loads), the models and the ray-traced shadows.
+async function levelSun(dir)
+{
+  const hmpPath = dir + '/hmp';
+  const now = u8(await rom.read(hmpPath));
+  const own = parseHMP(dvOf(edits.get(hmpPath) ?? now)).light;
+  const light = parseHMP(dvOf(now)).light;
+  const [tx, ty, tz] = light.sunDir;
+  const peak = (c) => Math.max(...c, 1e-6);
+  const strength = +(peak(light.sunColor) / peak(own.sunColor)).toFixed(2);
+
+  return {
+    own,
+    from: Math.round((Math.atan2(-tx, -tz) / DEG + 360) % 360),
+    up: Math.round(Math.asin(Math.min(1, Math.abs(ty) / (Math.hypot(tx, ty, tz) || 1))) / DEG),
+    strength,
+    changed: light.sunDir.some((v, k) => Math.abs(v - own.sunDir[k]) > 1e-4) || strength !== 1
+  };
+}
+
+// Sets the sun (from, up and strength as levelSun gives them, or null for the level's own); the caller rebuilds the view. Strength
+// scales the level's own sun and lit-ground colours.
+async function setLevelSun(dir, sun, label)
+{
+  const { own } = await levelSun(dir);
+
+  const to = sun
+    ? {
+      dir: [-Math.cos(sun.up * DEG) * Math.sin(sun.from * DEG), Math.sin(sun.up * DEG), -Math.cos(sun.up * DEG) * Math.cos(sun.from * DEG)],
+      color: own.sunColor.map((c) => c * sun.strength),
+      world: own.world.map((c) => c * sun.strength)
+    }
+    : { dir: own.sunDir, color: own.sunColor, world: own.world };
+
+  await editAsset(dir + '/hmp', (b) => hmpSetSun(b, to), label);
+
+  for (const k of [...terrainCache.keys()])
+    if (k.startsWith(dir + '|'))
+      terrainCache.delete(k);
+}
+
 // A heading with its on/off box to the right.
 function lookSection(title, on, change)
 {
@@ -43,11 +87,15 @@ function lookColor(label, resetTip, rgb, fallback, change)
   return elem('label', {}, label, pick, ...(rgb ? [iconButton('undo', resetTip, () => change(undefined))] : []));
 }
 
-function lookPanel()
+// section: null for the whole panel, 'fog' or 'sky' for the Scene panel's settings buttons. With a cutscene open, the fog rows are the
+// cutscene's own entry in its level's environment.json.
+function lookPanel(section = null)
 {
-  const dir = selected;
+  const cutKind = section === 'fog' && cut?.fogKind && cut.fogDir ? cut.fogKind : null;
+  const dir = cutKind ? cut.fogDir : selected;
   const box = elem('div', { className: 'levelRules look' });
   const path = ENV_PATH(rulesFolderOf(dir));
+  const shows = (s) => !section || section === s;
 
   // reload: false for what only this panel and the flight area box show, so the view isn't rebuilt.
   const changeEnv = async (label, change, reload = true) => {
@@ -57,13 +105,26 @@ function lookPanel()
     await editText(path, envWrite(doc), label);
 
     if (reload)
-      await reloadLevel(dir);
+      await (cutKind ? refreshView() : reloadLevel(dir));
 
     await render();
   };
 
   // Drops a section that holds no settings, so an untouched level stays exactly the game's.
   const setFog = (key, value) => changeEnv('Fog', (doc) => {
+    if (cutKind)
+    {
+      doc.cutscenes = { ...doc.cutscenes, [cutKind]: { ...doc.cutscenes?.[cutKind], [key]: value } };
+
+      if (Object.values(doc.cutscenes[cutKind]).every((v) => v === undefined))
+        delete doc.cutscenes[cutKind];
+
+      if (!Object.keys(doc.cutscenes).length)
+        delete doc.cutscenes;
+
+      return;
+    }
+
     doc.fog = { ...doc.fog, [key]: value };
 
     if (Object.values(doc.fog).every((v) => v === undefined))
@@ -78,7 +139,8 @@ function lookPanel()
 
     const setWater = (patch, label) => editAsset(dir + '/dat', (b) => datWaterSet(b, { ...datWaterGet(b), ...patch }), label).then(() => reloadLevel(dir)).then(render);
 
-    const fogStart = doc.fog?.start ?? (levelFog?.frac ?? 0.9);
+    const own = cutKind ? doc.cutscenes?.[cutKind] : doc.fog;
+    const fogStart = own?.start ?? doc.fog?.start ?? (levelFog?.frac ?? 0.9);
     const clouds = doc.clouds;
     const windX = clouds?.wind?.[0] ?? 0;
     const windZ = clouds?.wind?.[1] ?? 0;
@@ -87,13 +149,14 @@ function lookPanel()
     const setWind = (spd, deg) => setClouds('wind', [+(spd * Math.cos(deg * Math.PI / 180)).toFixed(3), +(spd * Math.sin(deg * Math.PI / 180)).toFixed(3)]);
 
     // Unset, the game thins fog that starts close and moves the rest out (FogReach::Auto).
-    const reach = selectOf(FOG_REACH, doc.fog?.reach && doc.fog.reach !== 'auto' ? doc.fog.reach : (fogStart < 0.85 ? 'thin' : 'scale'));
+    const ownReach = own?.reach ?? doc.fog?.reach;
+    const reach = selectOf(FOG_REACH, ownReach && ownReach !== 'auto' ? ownReach : (fogStart < 0.85 ? 'thin' : 'scale'));
 
     reach.onchange = () => setFog('reach', reach.value);
 
     const parts = [];
 
-    if (water)
+    if (water && !section)
     {
       parts.push(lookSection('Water', water.on, (on) => setWater({ on }, 'Water')));
 
@@ -105,56 +168,88 @@ function lookPanel()
         );
     }
 
-    // The sun lights the terrain (baked when the level loads), the models and the ray-traced shadows. Strength scales the level's own sun
-    // and lit-ground colours.
-    const hmpPath = dir + '/hmp';
-    const hmpNow = u8(await rom.read(hmpPath));
-    const ownLight = parseHMP(dvOf(edits.get(hmpPath) ?? hmpNow)).light;
-    const light = parseHMP(dvOf(hmpNow)).light;
-    const [tx, ty, tz] = light.sunDir;
-    const deg = Math.PI / 180;
-    const sunUp = Math.round(Math.asin(Math.min(1, Math.abs(ty) / (Math.hypot(tx, ty, tz) || 1))) / deg);
-    const sunFrom = Math.round((Math.atan2(-tx, -tz) / deg + 360) % 360);
-    const peak = (c) => Math.max(...c, 1e-6);
-    const strength = +(peak(light.sunColor) / peak(ownLight.sunColor)).toFixed(2);
-    const changed = light.sunDir.some((v, k) => Math.abs(v - ownLight.sunDir[k]) > 1e-4) || strength !== 1;
+    const { from: sunFrom, up: sunUp, strength, changed } = await levelSun(dir);
+    const setSun = (from, up, s, label) => setLevelSun(dir, { from, up, strength: s }, label).then(() => reloadLevel(dir)).then(render);
+    const resetSun = () => setLevelSun(dir, null, 'Sun').then(() => reloadLevel(dir)).then(render);
 
-    const setSun = (from, up, s, label) => editAsset(hmpPath, (b) => hmpSetSun(b, {
-      dir: [-Math.cos(up * deg) * Math.sin(from * deg), Math.sin(up * deg), -Math.cos(up * deg) * Math.cos(from * deg)],
-      color: ownLight.sunColor.map((c) => c * s),
-      world: ownLight.world.map((c) => c * s)
-    }), label).then(() => {
-      for (const k of [...terrainCache.keys()])
-        if (k.startsWith(dir + '|'))
-          terrainCache.delete(k);
+    if (!section)
+      parts.push(
+        elem('div', { className: 'lookHead' }, elem('b', { textContent: 'Sun' }), ...(changed ? [iconButton('undo', 'Back to the level\'s own sun', resetSun)] : [])),
+        lookSlider('Direction', 'Where the sun is, in degrees round the map', sunFrom, 0, 359, 1, (v) => setSun(v, sunUp, strength, 'Sun direction')),
+        lookSlider('Height', 'Degrees above the horizon: low suns give long shadows', sunUp, 5, 90, 1, (v) => setSun(sunFrom, v, strength, 'Sun height')),
+        lookSlider('Strength', 'Against the level\'s own sun: 1 is as the game has it', strength, 0, 2, 0.05, (v) => setSun(sunFrom, sunUp, v, 'Sun strength'))
+      );
 
-      return reloadLevel(dir);
-    }).then(render);
+    const levelColor = doc.fog?.color ?? (levelFog ? hexRgb('#' + levelFog.color.getHexString()) : [128, 128, 128]);
 
-    const resetSun = () => editAsset(hmpPath, (b) => hmpSetSun(b, {
-      dir: ownLight.sunDir,
-      color: ownLight.sunColor,
-      world: ownLight.world
-    }), 'Sun').then(() => reloadLevel(dir)).then(render);
+    // In a cutscene, a fog change at the playhead: a Fog clip, edited in the event inspector.
+    const addChange = cutKind && cut.file
+      ? [iconButton('add', 'Add a fog change at the playhead', () => cutAddEventAt(24, Math.round(cut.t * cut.file.frames)))]
+      : [];
 
-    parts.push(
-      elem('div', { className: 'lookHead' }, elem('b', { textContent: 'Sun' }), ...(changed ? [iconButton('undo', 'Back to the level\'s own sun', resetSun)] : [])),
-      lookSlider('Direction', 'Where the sun is, in degrees round the map', sunFrom, 0, 359, 1, (v) => setSun(v, sunUp, strength, 'Sun direction')),
-      lookSlider('Height', 'Degrees above the horizon: low suns give long shadows', sunUp, 5, 90, 1, (v) => setSun(sunFrom, v, strength, 'Sun height')),
-      lookSlider('Strength', 'Against the level\'s own sun: 1 is as the game has it', strength, 0, 2, 0.05, (v) => setSun(sunFrom, sunUp, v, 'Sun strength'))
-    );
+    if (shows('fog'))
+      parts.push(
+        ...(section && !cutKind ? [] : [elem('div', { className: 'lookHead' }, elem('b', { textContent: cutKind ? 'Cutscene fog' : 'Fog' }), ...addChange)]),
+        lookSlider('Fog starts at', 'How far out the fog begins, as a share of the view distance', +fogStart.toFixed(2), 0.1, 0.95, 0.05, (v) => setFog('start', v)),
+        elem('label', { title: 'What the fog does when the player raises the draw distance' }, 'Far view', reach),
+        lookColor('Fog colour', cutKind ? 'Back to the level\'s fog colour' : 'Back to the level\'s own colour', own?.color, levelColor, (c) => setFog('color', c))
+      );
 
-    parts.push(
-      elem('div', { className: 'lookHead' }, elem('b', { textContent: 'Fog' })),
-      lookSlider('Fog starts at', 'How far out the fog begins, as a share of the view distance', +fogStart.toFixed(2), 0.1, 0.95, 0.05, (v) => setFog('start', v)),
-      elem('label', { title: 'What the fog does when the player raises the draw distance' }, 'Far view', reach),
-      lookColor('Fog colour', 'Back to the level\'s own colour', doc.fog?.color, levelFog ? hexRgb('#' + levelFog.color.getHexString()) : [128, 128, 128], (c) => setFog('color', c)),
-      lookSection('Clouds', !!clouds, (on) => changeEnv('Clouds', (d) => (on ? (d.clouds = {}) : delete d.clouds)))
-    );
+    // Light shafts: the haze of the level's light preset (roguesq_lights.json). Changing a game preset saves this mod's copy of it by name.
+    const lvNum = /\/lv_[0-9a-z]$/.test(stockDir(dir)) ? parseInt(stockDir(dir).slice(-1), 36) : -1;
 
-    if (clouds)
+    if (section === 'fog' && lvNum >= 0)
     {
-      const pinned = clouds.altitude !== undefined;
+      await readLights();
+
+      const hazed = lightsAll().find((q) => !q.mesh && !q.sprite && q.level === lvNum && q.haze);
+      const haze = hazed?.haze ?? { amount: 0, range: 8000 };
+
+      const setHaze = async (key, value) => {
+        await readLights();
+
+        let p = lightsAll().find((q) => !q.mesh && !q.sprite && q.level === lvNum && q.haze);
+
+        if (!p)
+          lightsDoc.presets.push(p = { name: `haze_${rulesFolderOf(dir)}`, enabled: true, level: lvNum, haze: { amount: 0, range: 8000 }, lights: [] });
+
+        p.haze = { ...p.haze, [key]: value };
+
+        if (value === undefined)
+          delete p.haze[key];
+
+        await writeLights('Light shafts');
+        await render();
+      };
+
+      const amount = lookSlider('Amount', 'How much sunlit haze shows the light shafts; 0 is none', haze.amount, 0, 0.9, 0.05, (v) => setHaze('amount', v));
+      const sun = haze.color?.map((c) => Math.round(Math.min(1, c) * 255));
+
+      amount.querySelector('input').name = 'hazeAmount';
+      parts.push(
+        elem('div', { className: 'lookHead' }, elem('b', { textContent: 'Light shafts' })),
+        amount,
+        lookSlider('Reach', 'How far from the camera the haze builds up, in game units', haze.range, 2000, 16000, 500, (v) => setHaze('range', v)),
+        lookColor('Haze colour', 'Back to the level\'s sun colour', sun, [255, 236, 200], (c) => setHaze('color', c && c.map((v) => +(v / 255).toFixed(3))))
+      );
+    }
+
+    // Battle above Taloraan (level 10) draws its clouds whatever environment.json says, so there the box is on and cannot be cleared.
+    const ownClouds = lvNum === 10;
+
+    if (shows('sky'))
+    {
+      const head = lookSection('Clouds', !!clouds || ownClouds, (on) => changeEnv('Clouds', (d) => (on ? (d.clouds = {}) : delete d.clouds)));
+
+      if (ownClouds)
+        Object.assign(head.querySelector('input'), { disabled: true, title: 'This level always has its clouds' });
+
+      parts.push(head);
+    }
+
+    if ((clouds || ownClouds) && shows('sky'))
+    {
+      const pinned = clouds?.altitude !== undefined;
       const pin = elem('input', { type: 'checkbox', checked: pinned, title: 'Keep the clouds at one height, for levels with ground. Off, they stay around the player, as on Taloraan' });
 
       pin.onchange = () => setClouds('altitude', pin.checked ? -20 : undefined);
@@ -168,12 +263,15 @@ function lookPanel()
       if (pinned)
         parts.push(lookSlider('Cloud height', 'Higher is further up', -clouds.altitude, -100, 200, 1, (v) => setClouds('altitude', -v)));
 
-      parts.push(lookColor('Cloud colour', 'Back to the tan Taloraan colour', clouds.tint, [182, 140, 87], (c) => setClouds('tint', c)));
+      parts.push(lookColor('Cloud colour', 'Back to the tan Taloraan colour', clouds?.tint, [182, 140, 87], (c) => setClouds('tint', c)));
     }
 
+    if (section)
+      return box.replaceChildren(...parts);
+
     // Until a side is changed every side uses the level's own inset; then all four are kept in environment.json.
-    const own = datFlightInset(dv);
-    const insets = doc.bounds ?? [own, own, own, own];
+    const inset = datFlightInset(dv);
+    const insets = doc.bounds ?? [inset, inset, inset, inset];
     const [W, H] = mapSize();
     const setBounds = (b) => changeEnv('Flight area', (d) => (b ? (d.bounds = b) : delete d.bounds), false);
     const side = (label, k) => lookSlider(label, 'How far in from this edge of the map the craft is turned back', insets[k], 0, (k < 2 ? W : H) - insets[k ^ 1] - 2, 0.5, (v) => setBounds(insets.map((x, i) => (i === k ? v : x))));
@@ -222,11 +320,32 @@ async function flightAreaShow(on)
   });
 }
 
-function openLookPanel() {
+const LOOK_TITLES = { fog: 'Fog', sky: 'Sky' };
+let lookShown = null;
+
+function openLookPanel(section = null)
+{
   lookPanelDir = selected;
-  $('lookBody').replaceChildren(lookPanel());
+  lookShown = section;
+  $('lookPanel').querySelector('.rulesPanelHead b').textContent = LOOK_TITLES[section] ?? 'Water, fog and clouds';
+  $('lookBody').replaceChildren(lookPanel(section));
   $('lookPanel').hidden = false;
+
+  // From a Scene panel button it opens just above that panel, clear of the cutscene timeline; the panel's own button keeps its place.
+  const p = $('lookPanel');
+  const home = p.offsetParent.getBoundingClientRect();
+  const s = $('scene').getBoundingClientRect();
+
+  Object.assign(p.style, section
+    ? { top: 'auto', bottom: `${home.bottom - s.top + 8}px`, right: `${home.right - s.right}px` }
+    : { top: '', bottom: '', right: '' });
 }
+
+// The Scene panel's settings buttons beside the Fog and Skybox eyes: a second click closes them.
+const lookToggle = (section) => () => ($('lookPanel').hidden || lookPanelDir !== selected || lookShown !== section ? openLookPanel(section) : closeLookPanel());
+
+$('fogVal').parentElement.append(Object.assign(iconButton('more', 'Fog settings', lookToggle('fog')), { id: 'fogMore', type: 'button' }));
+$('skyPick').after(Object.assign(iconButton('more', 'Sky settings', lookToggle('sky')), { id: 'skyMore', type: 'button' }));
 
 setEditIcon($('btnLook'), 'globe');
 $('btnLook').append('Water, fog and clouds…');
@@ -237,7 +356,7 @@ const closeLookPanel = () => {
   showFlightArea(null);
 };
 
-$('btnLook').onclick = () => ($('lookPanel').hidden || lookPanelDir !== selected ? openLookPanel() : closeLookPanel());
+$('btnLook').onclick = lookToggle(null);
 setEditIcon($('lookClose'), 'close');
 $('lookClose').onclick = closeLookPanel;
 
@@ -600,6 +719,17 @@ const musicNames = (names) => {
   return list.slice(0, 2).join(', ') + (list.length > 2 ? ` +${list.length - 2}` : '');
 };
 
+// What sets each mission flag and counter, by name, waves included, for picking a condition.
+function levelConditionSources(dv, waves)
+{
+  const s = musicConditionSources(dv);
+
+  for (const [wave, flag] of Object.entries(waves))
+    (s.flags.get(flag) ?? s.flags.set(flag, new Set()).get(flag)).add(`'${wave}'`);
+
+  return s;
+}
+
 // Picks a mission flag or counter by what sets it; one only the mission script sets has no name, so it shows its number.
 function musicSourcePick(map, value, what, title, apply)
 {
@@ -666,10 +796,7 @@ function musicPanel(region)
     if (dir !== selected)
       return;
 
-    const { flags, counters } = musicConditionSources(dv);
-
-    for (const [wave, flag] of Object.entries(waves))
-      (flags.get(flag) ?? flags.set(flag, new Set()).get(flag)).add(`'${wave}'`);
+    const { flags, counters } = levelConditionSources(dv, waves);
 
     if (!region.musicTrigger)
     {
@@ -855,6 +982,7 @@ async function drawSkyThumb(id)
   const mesh = buildObject(m.hob.objects[0], m, id, { tris: 0, verts: 0, parts: 0 });
   const stage = new THREE.Scene();
 
+  skyMaterials(mesh);
   stage.add(mesh);
   mesh.updateWorldMatrix(true, true);
 
