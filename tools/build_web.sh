@@ -199,8 +199,14 @@ step "State table"
     $tools/gen_state_table tools/state/state_model.toml src/game/state_table.inl > /dev/null
 
 step "Code mods"
-sum="$(inputs mods/platforms.json $(find mods -path '*/build' -prune -o \( -name '*.c' -o -name '*.h' -o -name mod.toml -o -name CMakeLists.txt \) -print | sort) $tools/RecompModTool tools/mods/code_mod.cmake)"
+# Everything a mod is built from: its own files, the SDK's headers and mod.ld in syms/include (a submodule that moves
+# with the game), the tool and the build scripts. A mod's own build tracks only its .c files, not the headers it
+# includes, so a changed stamp drops the objects and ELFs of every code mod to compile them all again.
+sum="$(inputs $(find mods -path '*/build' -prune -o -type f ! -name '*.nrm' -print | sort)     $(find syms/include -type f | sort) $tools/RecompModTool tools/mods/code_mod.cmake tools/mods/build_code_mods.cmake)"
 if [[ "$(cat $prep/mods-stamp 2> /dev/null)" != "$sum" ]]; then
+    for list in $(grep -l add_code_mod mods/*/CMakeLists.txt); do
+        rm -f "$(dirname $list)"/build/*.o "$(dirname $list)"/build/mod.elf
+    done
     cmake -DPLATFORM=web -DRECOMP_MOD_TOOL="$root/$tools/RecompModTool" -DMIPS_GCC=/usr/bin/mips-linux-gnu-gcc \
         -DMIPS_LD=/usr/bin/mips-linux-gnu-ld -P tools/mods/build_code_mods.cmake > $prep/mods.log 2>&1 ||
         { tail -20 $prep/mods.log; exit 1; }
