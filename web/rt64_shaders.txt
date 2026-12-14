@@ -7,6 +7,7 @@
 # passcodes, a mission's end and its debriefing; a shader they need that the list lacks draws with the ubershader in
 # Chrome until it is built behind the game, and in Firefox it is built before the next frame and remembered for the next
 # visit. Two of the boot's, drawn by the controller screens' images, are added from a play's misses.
+# On the merge of MikeSemicolonD's 5d92c66 (v1.0.3), every section was played again (--add) in widescreen, which added 17.
 00504240 00080cff fc119623 ff2fffff 0ccb541b
 00552078 00088cff fc127e24 fffff3ff 088a001c
 0f0a4000 00088cff fc11fe23 fffffdff 0ccb541b
@@ -70,6 +71,11 @@ c4104a54 00180cff fc1197ff fffffe38 0ccb5410
 00504a50 00088cff fc127e24 fffff9fc 088a0018
 c8124a50 00180cff fcffffff fffe7638 08000018
 c8124a50 00188cff fcffffff fffe7638 08000018
+00504a50 00180cff fc11a7ff fffffe38 0ccf5434
+00504a50 00180cff fc1197ff fffffe38 0ccb5434
+c8104a54 00180cff fc1197ff fffffe38 0ccb5414
+c4104a54 00180cff fc1197ff fffffe38 0ccb5414
+00504240 00080cff fc127e24 fffff9fc 0ccb541c
 section 00 Ambush at Mos Eisley
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -108,6 +114,13 @@ c8104a50 00180cff fcffffff fffe7638 0800001c
 c8104a50 00188cff fcffffff fffe7638 08000018
 c8104240 00180cff fcffffff fffe7638 08000014
 cb024000 00180cff fcffffff fffe793c 0800001c
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+00504240 00088cff fc127e24 fffff9fc 088a0014
+00504240 00080cff fc121824 ff33ffff 0ccb5414
+c8124a50 00180cff fcffffff fffe7638 0800001c
+c4104a50 00180cff fc1197ff fffffe38 0ccb5414
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
+00504a50 00080cff fc121824 ff33ffff 0ccb5418
 section 01 Rendezvous on Barkhan
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -136,6 +149,8 @@ c8104240 00188cff fcffffff fffe7638 08000014
 cb024000 00188cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
 c4104a50 00180cff fc1197ff fffffe38 0ccb5410
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 02 The Search for the Nonnah
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -162,6 +177,8 @@ c4104a50 00180cff fc1197ff fffffe38 0ccb5410
 c8104240 00188cff fcffffff fffe7638 08000014
 cb024000 00188cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
+00552224 00080cff fc45fe8b 55fef97c 0800001c
 section 03 Defection at Corellia
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -185,6 +202,7 @@ c8104a50 00180cff fcffffff fffe7638 08000018
 c8104240 00180cff fcffffff fffe7638 08000014
 cb024000 00180cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
+00552224 00080cff fc45fe8b 55fef97c 0800001c
 section 04 Liberation of Gerrard V
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -214,6 +232,8 @@ cb024000 00180cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
 c8104a50 00188cff fcffffff fffe7638 08000018
 c8112230 00188cff fcffffff fffe793c 0800001c
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 05 The Jade Moon
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -273,6 +293,8 @@ c8112230 00188cff fcffffff fffe793c 0800001c
 c8104240 00188cff fcffffff fffe7638 08000014
 cb024000 00188cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 07 Assault on Kile II
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -302,6 +324,8 @@ cb024000 00188cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
 c8104240 00180cff fcffffff fffe7638 08000014
 cb024000 00180cff fcffffff fffe793c 0800001c
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 08 Rescue on Kessel
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -338,6 +362,8 @@ c8112230 00180cff fc127fff fffffc3f 088a0118
 c4104a50 00180cff fc1197ff fffffe38 0ccb5410
 c8104240 00180cff fcffffff fffe7638 08000014
 cb024000 00180cff fcffffff fffe793c 0800001c
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 09 Prisons of Kessel
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -370,6 +396,8 @@ cb024000 00180cff fc127fff fffffc3f 088a001c
 c8112230 00180cff fcffffff fffe793c 0800001c
 c8112230 00188cff fcffffff fffe793c 0800001c
 c8110231 00188cff fc127fff fffff238 088a0018
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 10 Battle Above Taloraan
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -432,6 +460,8 @@ c8104240 00180cff fcffffff fffe7638 08000014
 cb024000 00180cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
 00504a50 00080cff fc121824 ff33ffff 0ccb5418
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 12 Blockade on Chandrila
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -460,6 +490,7 @@ c8104240 00180cff fcffffff fffe7638 08000014
 cb024000 00180cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
 00552230 00088cff fcffffff fffe793c 08000018
+00552224 00080cff fc45fe8b 55fef97c 0800001c
 section 13 Raid on Sullust
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -492,6 +523,10 @@ c8112230 00180cff fcffffff fffe793c 0800001c
 c8104240 00188cff fcffffff fffe7638 08000014
 cb024000 00188cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8110235 00188cff fc11ffff fffff238 0ccb5414
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
+c4104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 14 Moff Seerdon's Revenge
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -521,6 +556,8 @@ c8104240 00180cff fcffffff fffe7638 08000014
 cb024000 00180cff fcffffff fffe793c 0800001c
 cb024000 00180cff fc127fff fffffc3f 088a001c
 c8104a50 00188cff fcffffff fffe7638 08000018
+00552224 00080cff fc45fe8b 55fef97c 0800001c
+c8104a50 00180cff fc1197ff fffffe38 0ccb5414
 section 15 The Battle of Calamari
 00552038 00088cff fcffffff fffe793c 0800001c
 00552038 00088cff fc127e24 fffffdff 088a001c
@@ -555,3 +592,8 @@ c8104240 00180cff fcffffff fffe7638 08000014
 cb024000 00180cff fcffffff fffe793c 0800001c
 c8104240 00188cff fcffffff fffe7638 08000014
 cb024000 00188cff fcffffff fffe793c 0800001c
+00550039 00088cff fc127e24 fffff3f9 088a001c
+00550039 00088cff fc127e24 fffff3f9 088a0018
+00552038 00080cff fc127e24 fffffdff 0bba4418
+00552038 00088cff fc127e24 fffffdff 088a0018
+005049d8 00088cff fc127e24 fffff9fc 088a0018
