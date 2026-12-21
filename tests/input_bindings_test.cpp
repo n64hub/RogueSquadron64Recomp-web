@@ -162,10 +162,18 @@ static void controls_menu_checks()
     assert(menu_source_name(Source{ SourceKind::PadButton, SDL_CONTROLLER_BUTTON_A, 0 }) == "PAD A");
     assert(font_safe(menu_source_name(Source{ SourceKind::PadAxis, SDL_CONTROLLER_AXIS_TRIGGERLEFT, 1 })));
     assert(menu_source_name(Source{ SourceKind::MouseButton, 1, 0 }) == "MOUSE 1");
+    assert(menu_source_name(Source{ SourceKind::MouseAxis, 1, -1 }) == "MOUSE UP");
+    assert(menu_source_name(Source{ SourceKind::MouseAxis, 0, 1 }) == "MOUSE RIGHT");
+    assert(menu_source_name(Source{ SourceKind::MouseAxis, 1, 0 }) == "MOUSE Y");
     assert(menu_source_name(Source{ SourceKind::JoyAxis, 2, -1, 0 }) == "J1 AX 2 <");
     assert(menu_source_name(Source{ SourceKind::JoyButton, 3, 0, 0 }) == "J1 BTN 3");
     assert(menu_source_name(Source{ SourceKind::PadAxis, SDL_CONTROLLER_AXIS_TRIGGERLEFT, 1 }) == "LT");
-    assert(menu_source_name(Source{ SourceKind::PadAxis, SDL_CONTROLLER_AXIS_RIGHTX, -1 }) == "RS X <");
+    assert(menu_source_name(Source{ SourceKind::PadAxis, SDL_CONTROLLER_AXIS_RIGHTX, -1 }) == "RS LEFT");
+    assert(menu_source_name(Source{ SourceKind::PadAxis, SDL_CONTROLLER_AXIS_LEFTY, -1 }) == "LS UP");
+    assert(menu_source_name(Source{ SourceKind::PadAxis, SDL_CONTROLLER_AXIS_LEFTY, 0 }) == "LS Y");
+    assert(menu_source_name(Source{ SourceKind::JoyAxis, 1, 1, 0 }) == "J1 DOWN");
+    assert(menu_source_name(Source{ SourceKind::JoyAxis, 2, 0, 0 }) == "J1 AX 2");
+    assert(menu_source_name(Source{ SourceKind::VrAxis, 1, 1 }) == "STICK UP");
     assert(menu_source_name(Source{}) == "--");
     assert(font_safe(menu_source_name(key(SDL_SCANCODE_KP_PLUS))));
 
@@ -682,6 +690,89 @@ int main() {
         }
     }
     assert(source_label(r.targets[(int)Target::LookUp][0]) == "J1 hat0 up");
+
+    // VIEW IN / VIEW OUT: the wheel by default, down only for the poll its notches arrive in, kept through a save.
+    const Source wheel_down{ SourceKind::MouseWheel, 0, -1 };
+    const Source wheel_up{ SourceKind::MouseWheel, 0, +1 };
+
+    assert(holds(kb, Target::ViewIn, wheel_down) && holds(kb, Target::ViewOut, wheel_up));
+    assert(device_of(wheel_up) == Device::Keyboard);
+    assert(menu_source_name(wheel_down) == "WHEEL DOWN" && font_safe(menu_source_name(wheel_up)));
+    assert(view_step(kb, st) == 0);
+    st.mouse_wheel = -2;
+    assert(view_step(kb, st) == -1);
+    st.mouse_wheel = 1;
+    assert(view_step(kb, st) == 1);
+    st.mouse_wheel = 0;
+
+    kb.targets[(int)Target::ViewIn].push_back(key(SDL_SCANCODE_PAGEDOWN));
+    keys[SDL_SCANCODE_PAGEDOWN] = 1;
+    assert(view_step(kb, st) == -1);
+    keys[SDL_SCANCODE_PAGEDOWN] = 0;
+
+    assert(save_bindings(kb, path));
+    Bindings wr;
+    assert(load_bindings(wr, path));
+    remove(path);
+    assert(holds(wr, Target::ViewIn, wheel_down) && holds(wr, Target::ViewIn, key(SDL_SCANCODE_PAGEDOWN)) && holds(wr, Target::ViewOut, wheel_up));
+
+    // A click into the window is held back until released, even when its button-down lands polls after the focus change.
+    FocusClickFilter fc;
+    const uint32_t L = SDL_BUTTON(SDL_BUTTON_LEFT);
+    assert(filter_focus_click(fc, false, L, 1000) == 0);
+    assert(filter_focus_click(fc, true, 0, 1010) == 0);
+    assert(filter_focus_click(fc, true, L, 1050) == 0);
+    assert(filter_focus_click(fc, true, L, 1500) == 0);
+    assert(filter_focus_click(fc, true, 0, 1520) == 0);
+    assert(filter_focus_click(fc, true, L, 1540) == L);
+
+    // A button held through a refocus is held back until released too.
+    assert(filter_focus_click(fc, false, L, 2000) == 0);
+    assert(filter_focus_click(fc, true, L, 2010) == 0);
+    assert(filter_focus_click(fc, true, 0, 2400) == 0);
+    assert(filter_focus_click(fc, true, L, 2410) == L);
+
+    // INPUT DEVICE: only the chosen device stays in the state, and an unplugged one reports false.
+    static const uint8_t held_keys[SDL_NUM_SCANCODES] = { 1 };
+    _SDL_GameController* fake_pad = reinterpret_cast<_SDL_GameController*>(&fc);
+    _SDL_Joystick* sticks[2] = { nullptr, j };
+    const auto full = [&] {
+
+        RawState s;
+        s.keys = held_keys;
+        s.keys_len = SDL_NUM_SCANCODES;
+        s.pad = fake_pad;
+        s.joys = sticks;
+        s.joys_len = 2;
+        s.mouse_active = true;
+        s.mouse_buttons = L;
+        s.mouse_dx = 3.0f;
+
+        return s;
+    };
+
+    RawState ls = full();
+    assert(lock_device(ls, "", nullptr) && ls.pad == fake_pad && ls.keys == held_keys && ls.joys_len == 2);
+
+    ls = full();
+    assert(lock_device(ls, kDeviceKeyboard, nullptr) && !ls.pad && ls.joys_len == 0 && ls.keys == held_keys && ls.mouse_buttons == L);
+
+    ls = full();
+    assert(lock_device(ls, kDeviceSticks, nullptr) && !ls.pad && ls.joys_len == 2 && !ls.keys[0] && !ls.mouse_active && ls.mouse_buttons == 0 && ls.mouse_dx == 0.0f);
+
+    ls = full();
+    assert(lock_device(ls, "pad:x:0", fake_pad) && ls.pad == fake_pad && ls.joys_len == 0 && !ls.keys[0] && ls.mouse_buttons == 0);
+
+    ls = full();
+    assert(!lock_device(ls, "pad:x:0", nullptr) && !ls.pad);
+
+    sticks[1] = nullptr;
+    ls = full();
+    assert(!lock_device(ls, kDeviceSticks, nullptr));
+
+    assert(menu_device_name("Xbox Controller") == "XBOX CONTROLLER");
+    assert(menu_device_name("Thrustmaster T.Flight Hotas One") == "THRUSTMASTER T...");
+    assert(menu_device_name("PS5 Controller (DualSense)") == "PS5 CONTROLLER...");
 
     SDL_JoystickClose(j);
     SDL_JoystickDetachVirtual(vidx);

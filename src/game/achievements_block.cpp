@@ -16,7 +16,8 @@ constexpr uint32_t kGodMode = 0x00800000u;
 // Display, input, language and platform mods, and gameplay-neutral ones. Co-op counts: its mods are here and a session blocks nothing.
 constexpr const char* kAllowedMods[] = {
     "display-settings", "controls-menu", "gyro-toggle", "quit-prompt", "touch-layout", "discord-status", "lang-ja", "exhaust-color",
-    "larger_object_pool", "atst_crosshair", "long_tow_cable", "multiplayer_native", "steam-relay", "retroachievements", "extra-menu",
+    "larger_object_pool", "atst_crosshair", "long_tow_cable", "multiplayer_native", "steam-relay", "retroachievements", "extra-menu", "sound-test",
+    "free_abort", "naboo_unlock",
     // Retired menu mods that older Linux packages installed and updates leave in place.
     "skip-options", "fullscreen-toggle", "ray-tracing",
 };
@@ -110,6 +111,11 @@ bool mod_counts(const std::string& id, const std::filesystem::path& folder)
     }
 
     return looks_only(files);
+}
+
+bool coop_neutral(const std::string& id, const std::filesystem::path& folder)
+{
+    return id != "larger_object_pool" && id != "long_tow_cable" && mod_counts(id, folder);
 }
 
 }

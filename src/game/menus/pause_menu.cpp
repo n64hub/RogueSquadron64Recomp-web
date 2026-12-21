@@ -19,6 +19,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #ifdef _WIN32
 #include "SDL.h"
@@ -58,11 +59,14 @@ constexpr uint32_t PAUSE_GS        = 0x109E24;
 constexpr uint32_t PAUSE_GS_SPACER = 0x109E54;
 constexpr uint32_t PAUSE_HOST      = RS64_HR_PAUSE_MENU - 0x80000000u;
 constexpr uint32_t PAUSE_HOST_END  = RS64_HR_PAUSE_MENU_END - 0x80000000u;
-constexpr uint32_t PAUSE_STRIDE    = 0x80;
+constexpr uint32_t PAUSE_STRIDE    = rs64::menu::kPauseStride;
 constexpr uint8_t  PAUSE_GS_ID     = 1;
 constexpr uint8_t  PAUSE_FIRST_PAGE = 4;
-constexpr int      PAUSE_MAX_LINES = 16;
-constexpr int      PAUSE_MAX_GLYPHS = 0x12C;
+constexpr int      PAUSE_MAX_LINES = rs64::menu::kPauseMaxLines;
+constexpr int      PAUSE_MAX_GLYPHS = rs64::menu::kPauseMaxGlyphs;
+
+// The spacer before a page's BACK when its last line has the usual gap_after of 16.
+constexpr uint16_t kPageBackGap = 2;
 
 struct PauseBinding {
     BType type;
@@ -194,11 +198,12 @@ std::vector<const Button*> pause_lines(uint8_t* rdram, const std::string& menu)
 
     std::vector<const Button*> lines;
 
+    // Notices and page notes are front end only: the pause menu has no confirm screen and no white text slot, and a note must not take a line.
     for (const auto& b : config().buttons)
-        if (b.menu == menu && button_visible(rdram, b, true)) lines.push_back(&b);
+        if (b.menu == menu && !b.notice && !b.note && button_visible(rdram, b, true)) lines.push_back(&b);
 
     for (const auto& b : config().buttons)
-        if (b.menu == menu && b.has_index && button_visible(rdram, b, true))
+        if (b.menu == menu && !b.notice && !b.note && b.has_index && button_visible(rdram, b, true))
         {
             const size_t from = (size_t)(std::find(lines.begin(), lines.end(), &b) - lines.begin());
 
@@ -254,6 +259,18 @@ void add_pause_button(PauseWriter& w, const Button& b, uint8_t self)
     s_pause_marks[mark] = { b.type, b.behavior, b.label, b.label_on, b.label_off,
                             fns.action, fns.toggle_get, fns.toggle_set,
                             b.smin, b.smax, b.sstep, b.bar_width, b.bar_filled, b.bar_empty };
+}
+
+// A row a pause menu has no room for, logged once as the front end's page builder does.
+void log_pause_drop(const std::string& menu, const Button& b)
+{
+
+    static std::unordered_set<std::string> s_logged;
+    const std::string name = b.id.empty() ? b.label : b.id;
+
+    if (!s_logged.insert(menu + "/" + name).second) return;
+
+    fprintf(stderr, "[pause] %s has no room for %s: a pause menu shows %d lines\n", menu.c_str(), name.c_str(), PAUSE_MAX_LINES);
 }
 
 // The selectable index (HUD+0xD68) of the first link (flag 0x20) in an array whose nextMenu is `next`, as the game's own scan finds it, or -1.
@@ -351,12 +368,21 @@ void build_pause_page(uint8_t* rdram, const std::string& page, uint8_t id)
 
     const std::vector<const Button*> lines = pause_lines(rdram, page);
 
-    for (const Button* b : lines) add_pause_button(w, *b, id);
+    // A gap_after is a spacer of about 14 front-end gap units to a spacer unit; the last line's widens the spacer before BACK.
+    for (const Button* b : lines)
+    {
+        const uint32_t before = w.off;
+
+        add_pause_button(w, *b, id);
+
+        if (w.off == before) log_pause_drop(page, *b);
+
+        if (b != lines.back() && b->gap_after >= 14) w.add(0x1000, (uint16_t)(b->gap_after / 14), 0, std::string{});
+    }
 
     w.reserve = 0;
     w.reserve_lines = -1;
 
-    // The last line's gap_after widens the spacer before BACK, at about 14 front-end gap units to a spacer unit.
     const int back_gap = lines.empty() ? 0 : lines.back()->gap_after / 14;
 
     w.add(0x1000, (uint16_t)(1 + back_gap), 0, std::string{});
@@ -377,6 +403,7 @@ void rs64::menucfg::reset_controls()
         b.mouse_smoothing = d.mouse_smoothing;
         b.pad_deadzone = d.pad_deadzone;
         b.rumble.enabled = d.rumble.enabled;
+        b.trigger_resistance = d.trigger_resistance;
         b.flight_invert_x = d.flight_invert_x;
         b.flight_invert_y = d.flight_invert_y;
 
@@ -399,7 +426,7 @@ void rs64::menucfg::reset_controls()
 namespace {
 
 // A pause menu's natives (the game's array at src) with the mod's buttons for `menu` merged in as on the front end (hide, replace, before / after, order, index),
-// written to its host array. A button without placement goes where the native spacer was (above BACK), or at the end when there is none.
+// written to its host array. A button without placement goes above the native spacer before BACK, or at the end when there is none.
 void merge_pause_menu(uint8_t* rdram, uint32_t src, uint32_t spacer, const std::string& menu, uint8_t self)
 {
 
@@ -422,6 +449,9 @@ void merge_pause_menu(uint8_t* rdram, uint32_t src, uint32_t spacer, const std::
     }
 
     if (spacer_order < 0) spacer_order = k * 10.0;
+
+    // The gap stays just above BACK, under every mod button, so BACK is not one stick tap from the last of them.
+    if (spacer) rows.push_back({ spacer_order + 9.0, spacer, nullptr });
 
     auto native_row = [&](const std::string& name) {
 
@@ -485,13 +515,22 @@ void merge_pause_menu(uint8_t* rdram, uint32_t src, uint32_t spacer, const std::
     {
         if (!rows[i].b)
         {
-            w.add((uint16_t)rd_h(rdram, rows[i].e), (uint16_t)rd_h(rdram, rows[i].e + 2), (uint16_t)rd_h(rdram, rows[i].e + 4), std::string{});
+            // The spacer before BACK is as tall as a mod page's (its text id is the gap height).
+            const uint16_t tid = rows[i].e == spacer ? kPageBackGap : (uint16_t)rd_h(rdram, rows[i].e + 2);
+
+            w.add((uint16_t)rd_h(rdram, rows[i].e), tid, (uint16_t)rd_h(rdram, rows[i].e + 4), std::string{});
             continue;
         }
 
         // Room is kept for the natives still to come (BACK at least).
         w.reserve = (int)std::count_if(rows.begin() + (long)i + 1, rows.end(), [](const Row& r) { return !r.b; });
+
+        const uint32_t before = w.off;
+
         add_pause_button(w, *rows[i].b, self);
+
+        if (w.off == before) log_pause_drop(menu, *rows[i].b);
+
         w.reserve = 0;
     }
 
@@ -527,6 +566,13 @@ extern "C" void rs64_pause_install(uint8_t* rdram, recomp_context* ctx)
 
     // The entry under the cursor, to keep it there when a list changes (a requires condition flipped).
     const uint8_t cur = rd_b(rdram, h + 0xD6A);
+
+    static uint8_t s_last_menu = 0xFF;
+
+    if (cur != s_last_menu && pack_pause_page(cur)) pack_list_open();
+
+    s_last_menu = cur;
+
     const int cur_sel = rd_h(rdram, h + 0xD68);
     const bool ours = s_pause_built && pause_rebuilt(cur);
     const uint64_t cur_id = ours ? pause_entry_at(rdram, pause_array_off(cur), cur_sel) : 0;
@@ -621,6 +667,21 @@ extern "C" void rs64_pause_back_end(uint8_t* rdram, unsigned hud)
     s_back_wait = true;
 }
 
+// The cursor's step in initOrUpdatePauseScreenDim ($s1 = HUD, $s3 = selectable entries, $v0 = the new entry before the wrap): a scrolling list page
+// moves its rows at an edge and keeps the cursor there.
+extern "C" void rs64_pause_list_step(uint8_t* rdram, recomp_context* ctx, int dir)
+{
+
+    const uint32_t h = (uint32_t)ctx->r17 - 0x80000000u;
+
+    if (!pack_pause_page(rd_b(rdram, h + 0xD6A)))
+    {
+        return;
+    }
+
+    ctx->r2 = (gpr)(int32_t)pack_pause_step((int32_t)ctx->r2, dir, (int32_t)ctx->r19 - 1);
+}
+
 // Render hook: the label vaddr for a pause sentinel or one of our link/title entries (by address), or 0 if not ours.
 extern "C" unsigned rs64_pause_label_for(uint8_t* rdram, unsigned marker, unsigned entry)
 {
@@ -645,6 +706,19 @@ extern "C" unsigned rs64_pause_label_for(uint8_t* rdram, unsigned marker, unsign
         text = b.label;
 
     return alloc_str(rdram, text);
+}
+
+// Right-click over a pause line (its marker): true when the line is a cycle, which the click's confirm then steps back.
+extern "C" int rs64_pause_cycle_back(unsigned marker)
+{
+
+    auto it = s_pause_marks.find((uint16_t)marker);
+
+    if (it == s_pause_marks.end() || it->second.type != BType::Toggle || it->second.toggle_set_fn || !steps_as_cycle(it->second.key)) return 0;
+
+    arm_cycle_back();
+
+    return 1;
 }
 
 // Confirm hook: run the behavior for a pause sentinel.

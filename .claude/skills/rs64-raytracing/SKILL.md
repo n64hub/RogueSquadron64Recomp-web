@@ -1,6 +1,6 @@
 ---
-name: roguesquadron-raytracing
-description: Ray-traced lighting in RogueSquadron64Recomp (RT64's RS64 light pass on top of the game's prelit N64 image). Use for ANY work on RT lights, light presets (roguesq_lights.json, src/video/default_lights.json, the F1 Lights tab), mesh / sprite / level / lamp presets, explosion and effect-sprite lights, engine exhausts, blinking lamps, the RS64 Explorer's Lights panel and shaded preview, RT shadows, or when a light "does not show", "is in the wrong place", "does not blink", "is too big", or the GPU hangs after a lighting change. Covers the pipeline (F5 parse -> Candidate -> Resolved -> 64 nearest -> RS64LightsPS), every coordinate space and unit, how presets key onto meshes / sprites / levels, the game data behind effects and lamps, the explorer side, and a debugging method that avoids build-run-guess loops. Triggers on: ROGUESQ_RT_LIGHTS, ROGUESQ_LOG_RT_LIGHTS, fillRS64Lights, rs64lights::, RS64LightsPS, PresetLights, spr:, meshKeyName, cameraUnits, lamp preset, glw hardpoint, LAS texture, lights.js, rtLit, lightsPreviewTick. Complements roguesquadron-debug (crash/hang triage), rt64-integration (renderer internals) and renderdoc-mcp (GPU captures).
+name: rs64-raytracing
+description: Ray-traced lighting in RogueSquadron64Recomp (RT64's RS64 light pass on top of the game's prelit N64 image). Use for ANY work on RT lights, light presets (roguesq_lights.json, src/video/default_lights.json, the F1 Lights tab), mesh / sprite / level / lamp presets, explosion and effect-sprite lights, engine exhausts, blinking lamps, the RS64 Explorer's Lights panel and shaded preview, RT shadows, or when a light "does not show", "is in the wrong place", "does not blink", "is too big", or the GPU hangs after a lighting change. Covers the pipeline (F5 parse -> Candidate -> Resolved -> 64 nearest -> RS64LightsPS), every coordinate space and unit, how presets key onto meshes / sprites / levels, the game data behind effects and lamps, the explorer side, and a debugging method that avoids build-run-guess loops. Triggers on: ROGUESQ_RT_LIGHTS, ROGUESQ_LOG_RT_LIGHTS, fillRS64Lights, rs64lights::, RS64LightsPS, PresetLights, spr:, meshKeyName, cameraUnits, lamp preset, glw hardpoint, LAS texture, lights.js, rtLit, lightsPreviewTick. Complements rs64-debug (crash/hang triage), rt64-integration (renderer internals) and renderdoc-mcp (GPU captures).
 ---
 
 # RogueSquadron64Recomp — Ray-Traced Lighting
@@ -31,7 +31,7 @@ Audience: AI agents. Read `AGENTS.md` first (rules, dead ends, doc links), then 
    cutout casters), shadow casters, soft shadow, ambient occlusion, indirect light, reflection strength / hit colour /
    hit instance, view distance, **light reach** (magenta where each light reaches: where is it, how big), **light
    visibility** (green = lit, red = shadowed). Turn it back to "off" before judging the final image. A new MCP tool needs
-   the MCP server restarted; until then `call(method="rt_debug_view", params={...})` reaches it.
+   the MCP server restarted; until then `call(method="<tool>", params={...})` reaches it.
 5. **Measure, do not eyeball**: `ROGUESQ_LOG_RT_LIGHTS=1` prints every new sprite key (`[rt-lights] sprite spr:...
    prim=`), mesh registry contents, and lamp matching (`lamps: N drawn, M lamp lights, K lit`). Grep the session log
    (`status().log_path`) instead of waiting on regexes that may never match.
@@ -52,11 +52,12 @@ render thread: FramebufferRenderer::fillRS64Lights (render/rt64_framebuffer_rend
   -> resolve each Candidate to camera space (world[transformIndex], or CameraSpace)
   -> level presets (map space -> camera via the terrain frame), mesh/sprite presets already candidates
   -> lamp gating (lamp presets vs lamp marks), dedupe (same colour within 1 unit), keep 64 (`MaxLights`; `selectLights`: priority pools, nearest edge first, projectiles capped at `maxProjectileLights`)
-  -> RS64LightsCB (shared/rt64_rs64_lights_cb.h) -> shaders/RS64LightsPS.hlsl (additive over the prelit frame)
+  -> RS64LightsCB (shared/rt64_rs64_lights_cb.h) -> shaders/RS64LightsPS.hlsl (tints the prelit frame)
 ```
 
 - Light formula (RS64LightsPS): `sum += colour * intensity * (1 - d/r)^falloff * saturate((N.L + wrap)/(1 + wrap)) * spot`,
-  output `sum * gain`, added to the frame (NOT multiplied by albedo). Defaults gain 1, wrap 0.3
+  output `sum * gain`. The pass blends DEST_COLOR + ONE, so the frame becomes frame x (1 + light): it tints what is
+  drawn and can't add colour on black (`rt64_shader_library.cpp`). Defaults gain 1, wrap 0.3
   (`ROGUESQ_RT_LIGHTS_GAIN/WRAP`). Spot uses RT64's convention: negative cosines, lit where
   `dot(surface->light, dir) <= spotMaxCos`, fading from `spotFalloffCos`; 1 = no cone.
 - Flicker: `rs64lights::flickerGain` (smooth value noise, 12 Hz, per-light seed). It dims; it cannot switch off.

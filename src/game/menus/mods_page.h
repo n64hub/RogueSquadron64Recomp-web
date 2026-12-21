@@ -341,6 +341,27 @@ std::string wrap_text(const std::string& s, Width width, int max_w, int max_line
     return out;
 }
 
+// Each line of s wrapped by wrap(line, lines_left) and joined by '\n', at most max_lines lines in all.
+template <typename Wrap>
+std::string wrap_paragraphs(const std::string& s, Wrap wrap, int max_lines)
+{
+
+    std::string text;
+    int left = max_lines;
+
+    for (size_t at = 0; at < s.size() && left > 0;)
+    {
+        const size_t end = std::min(s.find('\n', at), s.size());
+        const std::string w = wrap(s.substr(at, end - at), left);
+
+        text += (text.empty() ? "" : "\n") + w;
+        left -= 1 + (int)std::count(w.begin(), w.end(), '\n');
+        at = end + 1;
+    }
+
+    return text;
+}
+
 // A source line this long or longer was hard-wrapped prose: the next line continues its paragraph. Shorter ones (a list of names) stay lines.
 constexpr size_t kReflowMin = 60;
 
@@ -476,6 +497,21 @@ inline bool needs_restart(const Start& s, const List& l)
     }
 
     return false;
+}
+
+// A dropped mod against the mods folder: installed = a file with its id is there, version_cmp = the new version against that one's (<0 older).
+enum class Install { New, Identical, Update, Replace, Downgrade, NotMod };
+
+inline Install install_kind(bool is_mod, bool installed, bool identical, int version_cmp)
+{
+
+    if (!is_mod) return Install::NotMod;
+    if (!installed) return Install::New;
+    if (identical) return Install::Identical;
+    if (version_cmp > 0) return Install::Update;
+    if (version_cmp < 0) return Install::Downgrade;
+
+    return Install::Replace;
 }
 
 } // namespace rs64::mods_page

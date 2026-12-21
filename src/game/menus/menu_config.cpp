@@ -33,11 +33,16 @@
 #include "recomp.h"   // recomp_context, recomp_func_t (for mod-provided @exports)
 #include "librecomp/addresses.hpp"
 #include "rs64_toml_hooks.h"
+#include "audio/surround.h"
 #include "game/lang/lang.h"
+#include "game/sound_test.h"
 #include "game/menus/menu_layout.h"
 #include "game/menus/mods_page.h"
 #include "video/hdr_display.h"
+#include "video/rt64_render_context.h"
+#include "video/texture_packs.h"
 #include "video/video_config.h"
+#include "main/cli.h"
 
 // Menu button system v2: one typed button model { menu, type, behavior, labels, placement } for the front-end and pause menus, driven by mod JSON (docs/guides/adding-menus-and-buttons.md).
 // The install engine rebuilds the target menu's entry list, merging native entries with mod buttons by order/anchor; behavior keys resolve to a host registry or a mod @export.
@@ -53,13 +58,23 @@
 namespace rs64::menucfg {
 
 constexpr const char* kLanguagesPage = "languages";
+constexpr const char* kTexturePacksPage = "texture_packs";
+constexpr const char* kTexturePacksPausePage = "texture_packs_pause";
 
-// A main-menu entry's YES/NO prompt opens as a page, as OPTIONS does; rebuilding the main menu itself replays its logo intro.
-constexpr const char* kConfirmPage = "confirm";
+// TEXTURE PACKS list rows: toggle key and `requires` condition prefixes, then the row on screen. Row k shows list entry s_pack_top + k.
+constexpr std::string_view kPackSlotKey = "texture_pack_slot:";
+constexpr std::string_view kPackRowCond = "texture_pack_row:";
+constexpr int kPackRows = PAGE_ROWS - 1;
+constexpr const char* kPackCountKey = "texture_pack_count";
+int s_pack_top = 0;
+
 constexpr int STR_CAP = 63;
 
 // The LANGUAGE page's pick: menuControllerInput frees the text, stores the entry's param to gGameSettings+6 and reloads front_TXT (0x800B57F8).
 constexpr uint8_t SUBTYPE_LANGUAGE = 24;
+
+// The cutscene theater's opener: menuControllerInput sets gGameSettings flag 0x200 and leaves the menu loop (0x800B533C), and the front end runs the theater screen.
+constexpr uint8_t SUBTYPE_THEATER = 26;
 
 constexpr uint8_t SUBTYPE_TOGGLE = 5;
 constexpr uint8_t SUBTYPE_BACK   = 25;
@@ -297,9 +312,18 @@ void parse_button(const nlohmann::json& e, const std::string& mod_id, std::vecto
     b.bar_filled = v("bar_filled", b.bar_filled);
     b.bar_empty  = v("bar_empty",  b.bar_empty);
     b.confirm  = text_field(e, "confirm", lang);
+    b.text     = text_field(e, "text", lang);
     b.label    = text_field(e, "label", lang);
     b.label_on  = text_field(e, "label_on", lang);
     b.label_off = text_field(e, "label_off", lang);
+
+    // A notice is a confirm with no action: its screen shows the title (default its label), its text and BACK.
+    if (t == "notice")
+    {
+        b.notice = true;
+        b.behavior.clear();
+        b.confirm = b.title.empty() ? b.label : b.title;
+    }
 
     if (e.contains("order")) { b.has_order = true; b.order = v("order", 0); }
 
@@ -447,6 +471,59 @@ MenuConfig default_config(int lang) {
     }
 
     m.buttons.push_back(std::move(language));
+
+    // TEXTURE PACKS on Game Settings while the folder holds a pack: OFF and every pack, kPackRows at a time, scrolled by texture_packs_pass and rs64_pause_list_step.
+    // The pause page is its own (its font has no arrows) and goes above BACK, where the extra-menu mod's EXTRA anchors too and follows it.
+    static const char* const kPacksLabel[] = { "TEXTURE PACKS", "TEXTURPAKETE", "PACKS DE TEXTURES", "TEXTURE PACKS", "TEXTURE PACKS" };
+    const char* const packs_title = kPacksLabel[lang < kTextLanguageCount ? lang : 0];
+
+    for (const bool pause : { false, true })
+    {
+        const std::string page = pause ? kTexturePacksPausePage : kTexturePacksPage;
+
+        Button open;
+        open.id = pause ? "texture_packs_pause" : "texture_packs";
+        open.menu = pause ? "pause_game_settings" : "game_settings";
+        open.type = BType::Submenu;
+        open.page = page;
+        open.label = packs_title;
+        open.title = packs_title;
+        open.requires_conds = { "texture_packs" };
+
+        if (pause) open.before = "back";
+        else open.after = "high_resolution";
+
+        m.buttons.push_back(std::move(open));
+
+        for (int k = 0; k < kPackRows; ++k)
+        {
+            Button e;
+            e.id = page + "_" + std::to_string(k);
+            e.menu = page;
+            e.type = BType::Toggle;
+            e.behavior = std::string(kPackSlotKey) + std::to_string(k);
+            e.requires_conds = { std::string(kPackRowCond) + std::to_string(k) };
+
+            // On a pause page the last row sets the space above BACK, or above the position line when there is one (the front end pins BACK).
+            if (pause && k == kPackRows - 1) e.gap_after = 16;
+
+            m.buttons.push_back(std::move(e));
+        }
+
+        // The pause list's position line, drawn but not selectable (the front end has arrows and a scrollbar instead).
+        if (pause)
+        {
+            Button count;
+            count.id = page + "_count";
+            count.menu = page;
+            count.type = BType::Toggle;
+            count.behavior = kPackCountKey;
+            count.flags = 0x4000;
+            count.requires_conds = { "texture_pack_more" };
+            count.gap_after = 16;
+            m.buttons.push_back(std::move(count));
+        }
+    }
 
     // MODS: the host's mod list (mods_install), on the main menu between OPTIONS and QUIT.
     Button mods;
@@ -639,7 +716,10 @@ std::unordered_map<std::string, std::function<void()>>& actions() {
         { "reset_controls", [] { reset_controls(); } },
         { "reset_flight", [] { reset_flight(); } },
         { "open_mods_folder", [] { open_mods_folder(); } },
+        { "install_dropped_mod", mods_install_dropped },
         { "touch_layout", [] { rs64_touch_layout_request(); } },
+        { "sound_test", [] { rs64::sound_test::arm(); } },
+        { "save_log", [] { rs64::cli::save_log(); } },
         { "none", [] {} },
     };
 
@@ -703,6 +783,8 @@ std::unordered_map<std::string, ToggleImpl>& toggles() {
         { "high_resolution", { [] { return hires_get(); }, [] { hires_flip(); } } },
         { "auto_level", flight_flag(0x01, false) },
         { "auto_roll", flight_flag(0x02, false) },
+        { "auto_bank", { [] { return rs64::video::auto_bank(); },
+                         [] { rs64::video::set_auto_bank(!rs64::video::auto_bank()); } } },
         { "free_camera", flight_flag(0x20, true) },
         { "crosshairs", flight_flag(0x80, false) },
         { "invert_x", { [] { return input_get([](const rs64::input::Bindings& b) { return b.flight_invert_x ? 1 : 0; }) != 0; },
@@ -768,6 +850,8 @@ std::unordered_map<std::string, SliderImpl>& sliders() {
         // Mouse sensitivity in thousandths, smoothing and dead zone in percent; the dead zone is the gamepad's and every joystick's.
         { "mouse_sensitivity", { [] { return input_get([](const rs64::input::Bindings& b) { return (int)std::lround(b.mouse_sensitivity * 1000.0f); }); },
                                  [](int v) { input_set([v](rs64::input::Bindings& b) { b.mouse_sensitivity = (float)v / 1000.0f; }); } } },
+        { "trigger_resistance", { [] { return input_get([](const rs64::input::Bindings& b) { return (int)std::lround(b.trigger_resistance * 100.0f); }); },
+                                  [](int v) { input_set([v](rs64::input::Bindings& b) { b.trigger_resistance = (float)v / 100.0f; }); } } },
         { "mouse_smoothing", { [] { return input_get([](const rs64::input::Bindings& b) { return (int)std::lround(b.mouse_smoothing * 100.0f); }); },
                                [](int v) { input_set([v](rs64::input::Bindings& b) { b.mouse_smoothing = (float)v / 100.0f; }); } } },
         { "deadzone", { [] { return input_get([](const rs64::input::Bindings& b) { return (int)std::lround(b.pad_deadzone * 100.0f); }); },
@@ -856,6 +940,70 @@ std::string hud_step_text(int i)
     return (i >= 0 && i < kHudSteps) ? kText[i] : "CUSTOM";
 }
 
+// TERRAIN TESSELLATION choices: the whole-map terrain pass's quads per lattice step.
+constexpr int kTessellationSteps[] = { 1, 2, 4, 8 };
+constexpr int kTessellationStepCount = (int)std::size(kTessellationSteps);
+
+int tessellation_step()
+{
+
+    const int quads = rs64::video::terrain_tessellation();
+
+    for (int i = 0; i < kTessellationStepCount; i++) {
+        if (kTessellationSteps[i] == quads) return i;
+    }
+
+    return -1;
+}
+
+std::string tessellation_step_text(int i)
+{
+
+    static const char* const kText[kTessellationStepCount] = { "LOW", "MEDIUM", "HIGH", "ULTRA" };
+
+    return (i >= 0 && i < kTessellationStepCount) ? kText[i] : "CUSTOM";
+}
+
+// STARTING VIEW choices as the game's view indices, the game's own STANDARD first.
+constexpr int kStartViewOrder[rs64::video::kViewCount] = { 2, 0, 1, 3, 4 };
+constexpr const char* kStartViewText[rs64::video::kViewCount] = { "STANDARD", "COCKPIT", "CLOSE", "FAR", "FARTHEST" };
+
+int start_view_step()
+{
+
+    const int view = rs64::video::start_view();
+
+    for (int i = 0; i < rs64::video::kViewCount; i++) {
+        if (kStartViewOrder[i] == view) return i;
+    }
+
+    return 0;
+}
+
+// INPUT DEVICE choices, and in *step the saved one's place among them.
+std::vector<rs64::app::DeviceChoice> input_device_choices(int* step = nullptr)
+{
+
+    const rs64::app::DeviceChoice active = rs64::app::active_input_device();
+    std::vector<rs64::app::DeviceChoice> choices = rs64::app::device_choices(active.id, active.name);
+
+    for (size_t i = 0; step && i < choices.size(); i++) {
+        if (choices[i].id == active.id) *step = (int)i;
+    }
+
+    return choices;
+}
+
+int input_device_step()
+{
+
+    int step = 0;
+
+    input_device_choices(&step);
+
+    return step;
+}
+
 std::unordered_map<std::string, CycleImpl>& cycles() {
 
     static std::unordered_map<std::string, CycleImpl> r = {
@@ -865,12 +1013,36 @@ std::unordered_map<std::string, CycleImpl>& cycles() {
         { "draw_distance", { [] { return draw_step(); },
                              [] { rs64::video::set_draw_distance(next_draw_step(rs64::video::draw_distance(), rs64::video::draw_distance_max())); },
                              [](int i) { return draw_step_text(i); } } },
+        { "terrain_tessellation", { [] { return tessellation_step(); },
+                                    [] { rs64::video::set_terrain_tessellation(kTessellationSteps[(tessellation_step() + 1) % kTessellationStepCount]); },
+                                    [](int i) { return tessellation_step_text(i); } } },
         { "resolution", display_cycle(rs64::video::Display::Resolution) },
         { "antialiasing", display_cycle(rs64::video::Display::AntiAliasing) },
         { "target_fps", display_cycle(rs64::video::Display::TargetFps) },
         { "texture_filter", display_cycle(rs64::video::Display::TextureFilter) },
         { "upscale_filter", display_cycle(rs64::video::Display::UpscaleFilter) },
         { "graphics_api", display_cycle(rs64::video::Display::GraphicsApi) },
+
+        { "input_device", { [] { return input_device_step(); },
+                            [] {
+                                int step = 0;
+                                const auto choices = input_device_choices(&step);
+                                const auto& c = choices[(step + 1) % choices.size()];
+
+                                rs64::app::end_cli_input_device();
+                                input_set([&](rs64::input::Bindings& b) {
+                                    b.input_device = c.id;
+                                    b.input_device_name = c.name;
+                                });
+                            },
+                            [](int i) {
+                                const auto choices = input_device_choices();
+
+                                return (i >= 0 && i < (int)choices.size()) ? choices[i].name : std::string("AUTO");
+                            } } },
+        { "start_view", { [] { return start_view_step(); },
+                          [] { rs64::video::set_start_view(kStartViewOrder[(start_view_step() + 1) % rs64::video::kViewCount]); },
+                          [](int i) { return std::string(kStartViewText[i]); } } },
     };
 
     return r;
@@ -927,26 +1099,232 @@ void fire_action(const std::string& key) {
 
     rs64::host::run_action(key.c_str());
 }
+bool in_pause_menu();
+
+// The TEXTURE PACKS list: OFF ("") then the folder's packs by file name.
+std::vector<std::string> pack_list()
+{
+
+    std::vector<std::string> list = rs64_texture_pack_names();
+
+    list.insert(list.begin(), std::string());
+
+    return list;
+}
+
+// The first list entry shown, kept in range when packs went away.
+int pack_top(int total)
+{
+
+    s_pack_top = std::clamp(s_pack_top, 0, std::max(0, total - kPackRows));
+
+    return s_pack_top;
+}
+
+// A page opens on the rows around the loaded pack.
+void pack_list_open()
+{
+
+    const std::vector<std::string> list = pack_list();
+    const auto it = std::find(list.begin(), list.end(), rs64_texture_pack_active());
+    const int row = it == list.end() ? 0 : (int)(it - list.begin());
+
+    s_pack_top = row - kPackRows + 1;
+    pack_top((int)list.size());
+}
+
+bool pack_pause_page(uint8_t pause_menu) {
+    return pause_menu == pause_page_id(kTexturePacksPausePage);
+}
+
+int pack_pause_step(int entry, int dir, int visible)
+{
+
+    const int total = (int)pack_list().size();
+
+    if (total <= visible)
+    {
+        return entry;
+    }
+
+    const rs64::menu::ScrollPos s = rs64::menu::list_step(entry - dir, pack_top(total), dir, total, visible);
+
+    s_pack_top = s.top;
+
+    return s.sel;
+}
+
+// The list entry on screen row k of a TEXTURE PACKS page, or -1 when the list is shorter.
+int pack_row(const std::vector<std::string>& list, int k)
+{
+
+    const int row = pack_top((int)list.size()) + k;
+
+    return row < (int)list.size() ? row : -1;
+}
+
+// The pause page's line under a list longer than its rows, which rows are shown of how many: "4-10 OF 12" (the pause font has no '/').
+std::string pack_count_text()
+{
+
+    const int total = (int)pack_list().size();
+    const int top = pack_top(total);
+
+    static const char* const kOf[] = { " OF ", " VON ", " SUR ", " OF ", " OF " };
+
+    const char* of = kOf[std::clamp(s_text_language.load(std::memory_order_relaxed), 0, kTextLanguageCount - 1)];
+
+    // Packs are counted, not OFF: list entry i is pack i.
+    return std::to_string(std::max(top, 1)) + "-" + std::to_string(std::min(total, top + kPackRows) - 1) + of + std::to_string(total - 1);
+}
+
+// Row k's label: the pack's name (OFF for none) and the loaded one marked. On the front end the edge rows end in '^' / '#', drawn as arrows
+// (ensure_menu_period), where there are more above or below; the pause font has no arrows, so the loaded pack gets dashes and pack_count_text says where the list is.
+std::string pack_row_text(int k)
+{
+
+    static const char* const kOffLabel[] = { "OFF", "AUS", "NON", "OFF", "OFF" };
+
+    const std::vector<std::string> list = pack_list();
+    const int row = pack_row(list, k);
+
+    if (row < 0)
+    {
+        return {};
+    }
+
+    const bool pause = in_pause_menu();
+    std::string name = row == 0 ? kOffLabel[std::clamp(s_text_language.load(std::memory_order_relaxed), 0, kTextLanguageCount - 1)] : list[row];
+    const std::string ext = rs64::texture_packs::lower(name.substr(name.size() < 4 ? 0 : name.size() - 4));
+
+    if (row > 0 && (ext == ".rtz" || ext == ".zip")) name.resize(name.size() - 4);
+
+    // '_' draws as the menu font's scroll arrow.
+    std::replace(name.begin(), name.end(), '_', ' ');
+    name = rs64::mods_page::menu_upper(name, pause ? 22 : 26);
+
+    const bool on = rs64_texture_pack_active() == list[row];
+    const bool more_above = k == 0 && s_pack_top > 0;
+    const bool more_below = k == kPackRows - 1 && row + 1 < (int)list.size();
+
+    if (pause)
+    {
+        return on ? "- " + name + " -" : name;
+    }
+
+    std::string t = (on ? "> " + name + " <" : name) + " `";
+
+    if (more_above || more_below) t.back() = more_above ? '^' : '#';
+
+    return t;
+}
+
 bool toggle_state(const std::string& key) {
 
     std::string mod, opt;
 
     if (config_key(key, mod, opt)) return config_enum(mod, opt) != 0;
+    if (key.rfind(kPackSlotKey, 0) == 0)
+    {
+        const std::vector<std::string> list = pack_list();
+        const int row = pack_row(list, std::atoi(key.c_str() + kPackSlotKey.size()));
+
+        return row >= 0 && rs64_texture_pack_active() == list[row];
+    }
 
     auto it = toggles().find(key);
 
     return it != toggles().end() && it->second.get && it->second.get();
 }
-void toggle_flip(const std::string& key) {
+
+// A right-click on a cycle row confirms it like a left click, but steps it back; the flag is good for the next confirm within a second.
+std::atomic<uint32_t> s_cycle_back_ms{0};
+
+bool take_cycle_back()
+{
+
+    const uint32_t at = s_cycle_back_ms.exchange(0);
+
+    return at != 0 && SDL_GetTicks() - at < 1000;
+}
+
+void arm_cycle_back() {
+    s_cycle_back_ms.store(std::max<uint32_t>(SDL_GetTicks(), 1));
+}
+
+// A key whose row steps through choices: a built-in cycle or a mod's choice option.
+bool steps_as_cycle(const std::string& key)
+{
 
     std::string mod, opt;
 
     if (config_key(key, mod, opt))
     {
         const recomp::mods::ConfigOption* o = config_option(mod, opt);
+
+        return o && std::holds_alternative<recomp::mods::ConfigOptionEnum>(o->variant);
+    }
+
+    return cycles().count(key) != 0;
+}
+
+// Right-click over a front-end slot: true when its row is a cycle, which the click's confirm then steps back.
+extern "C" int rs64_menu_cycle_back(int slot)
+{
+
+    if (slot < 0 || slot >= MAX_ENTRIES || !s_slot[slot].set || s_slot[slot].type != BType::Toggle || s_slot[slot].toggle_set_fn) return 0;
+    if (!steps_as_cycle(s_slot[slot].key)) return 0;
+
+    arm_cycle_back();
+
+    return 1;
+}
+
+// A cycle knows only its next step, so stepping back goes once around to count the steps, then all but one more.
+void cycle_back(const CycleImpl& c)
+{
+
+    if (c.get() < 0) c.next();
+
+    const int start = c.get();
+    int steps = 0;
+
+    do {
+        c.next();
+        ++steps;
+    } while (c.get() != start && steps < 64);
+
+    for (int i = 1; i < steps; i++) {
+        c.next();
+    }
+}
+
+void toggle_flip(const std::string& key) {
+
+    std::string mod, opt;
+    const bool back = take_cycle_back();
+
+    if (config_key(key, mod, opt))
+    {
+        const recomp::mods::ConfigOption* o = config_option(mod, opt);
         const auto* e = o ? std::get_if<recomp::mods::ConfigOptionEnum>(&o->variant) : nullptr;
 
-        if (e && !e->options.empty()) recomp::mods::set_mod_config_value(mod, opt, (uint32_t)((config_enum(mod, opt) + 1) % e->options.size()));
+        if (e && !e->options.empty())
+        {
+            const size_t n = e->options.size();
+
+            recomp::mods::set_mod_config_value(mod, opt, (uint32_t)((config_enum(mod, opt) + (back ? n - 1 : 1)) % n));
+        }
+
+        return;
+    }
+
+    if (key.rfind(kPackSlotKey, 0) == 0)
+    {
+        const std::vector<std::string> list = pack_list();
+        const int row = pack_row(list, std::atoi(key.c_str() + kPackSlotKey.size()));
+
+        if (row >= 0 && rs64_texture_pack_active() != list[row]) rs64_texture_pack_pick(list[row]);
 
         return;
     }
@@ -955,7 +1333,8 @@ void toggle_flip(const std::string& key) {
 
     if (ci != cycles().end())
     {
-        ci->second.next();
+        if (back) cycle_back(ci->second);
+        else ci->second.next();
 
         return;
     }
@@ -1167,6 +1546,8 @@ void reset_flight()
 {
 
     set_flight_flags(0xA3, kFlightDefaults);
+    rs64::video::set_start_view(rs64::video::kStandardView);
+    rs64::video::set_auto_bank(true);
 }
 
 uint32_t alloc_str(uint8_t* rdram, const std::string& s)
@@ -1229,6 +1610,7 @@ uint8_t frontend_menu_id(const std::string& name) {
     if (name == "game_settings")       return MENU_GAME_SETTINGS;
     if (name == "sound_settings")      return MENU_SOUND_SETTINGS;
     if (name == "controller_settings") return MENU_CONTROLLER_SETTINGS;
+    if (name == "theater")             return MENU_THEATER;
 
     return MENU_NONE;
 }
@@ -1393,14 +1775,119 @@ bool inplace_slot(const std::string& alias, int& param, unsigned& off_tid, unsig
     return false;
 }
 
-// A confirm prompt: Pending from the entry's press, shown as YES / NO once s_confirm_menu (the menu it was pressed on, or the confirm page) is built; NO and B lead to s_confirm_return.
+// A confirm prompt: Pending from the entry's press, shown as YES / NO once s_confirm_menu (the confirm page) is built; NO and B lead to s_confirm_return.
 enum class ConfirmState { None, Pending };
 ConfirmState s_confirm_state = ConfirmState::None;
 uint8_t s_confirm_menu = 0;
 uint8_t s_confirm_return = 0;
 bool s_confirm_shown = false;
-std::string s_confirm_action, s_confirm_prompt;
+std::string s_confirm_action, s_confirm_prompt, s_confirm_text;
 recomp_func_t* s_confirm_fn = nullptr;
+
+// The text under a prompt's title, wrapped when its screen is built: a few lines above YES / NO, more on a notice, whose BACK is at the bottom.
+std::string s_confirm_wrapped;
+constexpr int kPromptTextLines = 3, kNoticeTextLines = 12;
+
+// A press the host makes itself (a dropped mod): the highlighted entry is pointed at target and A is injected; its confirm opens that page, or the
+// YES / NO prompt when prompt is set. An entry the press never reached is put back after kHostPressFrames passes.
+struct HostPress {
+    int slot = -1;
+    int frames = 0;
+    uint8_t menu = 0;
+    Slot orig{};
+    uint8_t target = 0;
+    std::string prompt, action, text;
+};
+
+HostPress s_host_press;
+bool s_host_press_lost = false;
+constexpr int kHostPressFrames = 30;
+constexpr uint32_t kPadA = 0x8000u;
+
+bool host_press(uint8_t* rdram, uint8_t target, const std::string& prompt, const std::string& action, const std::string& text)
+{
+
+    const int slot = rd_b(rdram, GCMD_OFF + 0x94);
+
+    if (s_host_press.slot >= 0 || s_confirm_state == ConfirmState::Pending || slot >= rd_b(rdram, GCMD_OFF + 0x95))
+    {
+        return false;
+    }
+
+    s_host_press = { slot, 0, rd_b(rdram, GCMD_OFF + 0x04), read_slot(rdram, slot), target, prompt, action, text };
+
+    Slot s = s_host_press.orig;
+
+    s.sub = SUBTYPE_SUBMENU;
+    s.param = target;
+    write_slot(rdram, slot, s);
+    wr_w(rdram, PAD_PRESSED, (int32_t)((uint32_t)rd_w(rdram, PAD_PRESSED) | kPadA));
+
+    return true;
+}
+
+bool host_press_busy() {
+    return s_host_press.slot >= 0 || s_confirm_state == ConfirmState::Pending;
+}
+
+static void host_press_expire(uint8_t* rdram)
+{
+
+    if (s_host_press.slot < 0 || ++s_host_press.frames <= kHostPressFrames) return;
+
+    if (rd_b(rdram, GCMD_OFF + 0x04) == s_host_press.menu) write_slot(rdram, s_host_press.slot, s_host_press.orig);
+
+    fprintf(stderr, "[menu] host press on entry %d not taken\n", s_host_press.slot);
+
+    s_host_press.slot = -1;
+    s_host_press_lost = true;
+}
+
+bool confirm_prompt_shown() {
+    return s_confirm_state == ConfirmState::Pending && s_confirm_shown;
+}
+
+// A confirm prompt with no action is a notice: BACK alone.
+bool confirm_is_notice() {
+    return s_confirm_action.empty() && !s_confirm_fn;
+}
+
+const std::string& confirm_text() {
+    return s_confirm_text;
+}
+
+bool host_press_lost() {
+    return std::exchange(s_host_press_lost, false);
+}
+
+// The confirm of a host press: notes the page's parent, or arms the prompt as a confirm button does.
+static bool host_press_confirm(uint8_t* rdram, int e)
+{
+
+    if (s_host_press.slot < 0 || e != s_host_press.slot) return false;
+
+    const uint8_t menu = rd_b(rdram, GCMD_OFF + 0x04);
+
+    s_host_press.slot = -1;
+
+    if (s_host_press.prompt.empty())
+    {
+        s_page_parent_of[s_host_press.target] = menu;
+
+        return true;
+    }
+
+    s_confirm_state = ConfirmState::Pending;
+    s_confirm_return = menu;
+    s_confirm_menu = s_host_press.target;
+    s_confirm_shown = false;
+    s_confirm_action = s_host_press.action;
+    s_confirm_prompt = s_host_press.prompt;
+    s_confirm_text = s_host_press.text;
+    s_confirm_fn = nullptr;
+
+    return true;
+}
 
 // Toggle state / flip for a button, preferring its mod @export over the built-in.
 bool button_toggle_state(uint8_t* rdram, const std::string& key, recomp_func_t* get_fn) {
@@ -1423,6 +1910,9 @@ std::string menu_font_text(const std::string& s) {
 // A toggle's label: a config Enum with more than two options (or no label_on/label_off) shows "label: OPTION", else label_on or label_off by state.
 std::string toggle_text(uint8_t* rdram, const std::string& key, recomp_func_t* get_fn, const std::string& label, const std::string& on, const std::string& off)
 {
+
+    if (key.rfind(kPackSlotKey, 0) == 0) return pack_row_text(std::atoi(key.c_str() + kPackSlotKey.size()));
+    if (key == kPackCountKey) return pack_count_text();
 
     std::string mod, opt;
     auto ci = cycles().find(key);
@@ -1610,6 +2100,12 @@ bool condition_holds(uint8_t* rdram, const std::string& c, bool pause)
     if (c == "windows") return false;
 #endif
 
+#ifdef __EMSCRIPTEN__
+    if (c == "web") return true;
+#else
+    if (c == "web") return false;
+#endif
+
     // A mod's enabled state takes effect at launch, so it is read once.
     if (c.rfind("mod:", 0) == 0)
     {
@@ -1625,10 +2121,14 @@ bool condition_holds(uint8_t* rdram, const std::string& c, bool pause)
     if (c == "ray_query") return rs64::video::ray_query_supported();
     if (c == "expansion_pak") return rd_b(rdram, 0x130B63) != 0;
     if (c == "frame_interpolation") return rs64::video::frame_interpolation_on();
+    if (c == "legacy_terrain") return rs64::video::legacy_terrain();
     if (c == "widescreen") return rs64::video::display_value(rs64::video::Display::Widescreen) == 1;
     if (c == "restart_required") return rs64::video::restart_required();
     if (c == "hdr_display") return rs64::video::hdr_display().known ? rs64::video::hdr_display().hdr_on : (rs64lights::hdrConfig().offered.load() != 0);
     if (c == "hdr_custom_white") return rs64::video::hdr_paper_white() != 0.0f;
+    if (c == "texture_packs") return !rs64_texture_pack_names().empty();
+    if (c == "texture_pack_more") return (int)pack_list().size() > kPackRows;
+    if (c.rfind(kPackRowCond, 0) == 0) return pack_row(pack_list(), std::atoi(c.c_str() + kPackRowCond.size())) >= 0;
 
 #if defined(RS64_OPENXR)
     if (c == "openxr") return true;
@@ -1832,18 +2332,20 @@ void rebuild_frontend_menu(uint8_t* rdram, uint8_t menu_id)
 
         if (!have_ord) { double mx = 0; for (auto& it : items) mx = std::max(mx, it.order); ord = mx + 10; }
 
-        // Submenu opener: sub-type 1 to the page id; the binding carries the page.
+        // Submenu opener: sub-type 1 to the page id, or the theater's own opener for it; the binding carries the page.
         if (b.type == BType::Submenu)
         {
             uint32_t lbl = alloc_str(rdram, b.label);
 
             if (!lbl) continue;
 
+            const bool theater = frontend_menu_id(b.page) == MENU_THEATER;
+
             Item it;
             it.order = ord;
             it.is_native = false;
             it.is_spacer = false;
-            it.slot = Slot{ (int32_t)lbl, SUBTYPE_SUBMENU, (int32_t)page_id(b.page),
+            it.slot = Slot{ (int32_t)lbl, theater ? SUBTYPE_THEATER : SUBTYPE_SUBMENU, theater ? 0 : (int32_t)page_id(b.page),
                             (int16_t)b.x, (int16_t)b.y, ref_scaler };
             it.binding = { true, BType::Submenu, b.page };
             it.id = b.id;
@@ -1891,7 +2393,8 @@ void rebuild_frontend_menu(uint8_t* rdram, uint8_t menu_id)
             sub = selfsub ? SUBTYPE_SUBMENU : SUBTYPE_HOST;
             param = selfsub ? (int32_t)menu_id : 0;
 
-            if (!b.confirm.empty() && menu_id == MENU_MAIN) {
+            // Every prompt opens on the confirm page: the game ignores B whose back menu is the menu shown, and a page's title and BACK sit where a page's do.
+            if (!b.confirm.empty()) {
                 param = page_id(kConfirmPage);
             }
 
@@ -1924,6 +2427,7 @@ void rebuild_frontend_menu(uint8_t* rdram, uint8_t menu_id)
                        b.smin, b.smax, b.sstep, b.label_on, b.label_off };
         set_bar_layout(&it.binding, b);
         it.binding.sound = b.sound;
+        it.binding.text = b.text;
         it.id = b.id;
         it.index_seq = b.has_index ? index_seq++ : -1;
         it.index = b.index;
@@ -2014,8 +2518,7 @@ void rebuild_frontend_menu(uint8_t* rdram, uint8_t menu_id)
     // write back
     for (int i = 0; i < MAX_ENTRIES; ++i) s_slot[i] = {};
 
-    // The main menu's list grows down from under the logo and fits three entries: each one past that lifts it a line (36), less 38 so the last sits just above the bottom edge.
-    const int lift = (menu_id == MENU_MAIN && (int)items.size() > 3) ? std::max(0, 36 * ((int)std::min<size_t>(items.size(), MAX_ENTRIES) - 3) - 38) : 0;
+    const int lift = menu_id == MENU_MAIN ? rs64::menu::main_menu_lift((int)std::min<size_t>(items.size(), MAX_ENTRIES)) : 0;
     int j = 0;
 
     for (auto& it : items) {
@@ -2312,7 +2815,7 @@ int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
         gap += lines[v]->gap_after;
     }
 
-    const rs64::menu::PageFit fit = rs64::menu::fit_page(top, s_note.has_value());
+    const rs64::menu::PageFit fit = rs64::menu::fit_page(top, s_note && rs64::menu::note_needs_room(s_note->y ? s_note->y : kModsTopY));
     int line = -1;
 
     s_page_rows = false;
@@ -2371,10 +2874,12 @@ int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
         const bool opener = b.type == BType::Submenu;
         const bool selfsub = (value_entry && !in_place) || !b.confirm.empty();
         const bool language_pick = b.type == BType::Action && b.transition.rfind("language:", 0) == 0;
-        const uint8_t sub = native_slider ? SND_SLIDER_SUB : language_pick ? SUBTYPE_LANGUAGE : b.type == BType::Label ? SUBTYPE_LABEL : (selfsub || opener) ? SUBTYPE_SUBMENU : SUBTYPE_HOST;
         const uint8_t native = frontend_menu_id(b.page);
+        const bool theater = opener && native == MENU_THEATER;
+        const uint8_t sub = native_slider ? SND_SLIDER_SUB : language_pick ? SUBTYPE_LANGUAGE : theater ? SUBTYPE_THEATER : b.type == BType::Label ? SUBTYPE_LABEL : (selfsub || opener) ? SUBTYPE_SUBMENU : SUBTYPE_HOST;
         const int32_t target = native != MENU_NONE ? (int32_t)native : (int32_t)page_id(b.page);
-        const int32_t param = language_pick ? std::atoi(b.transition.c_str() + 9) : opener ? target : (b.type != BType::Label && selfsub) ? (int32_t)self_id : 0;
+        const int32_t reload = !b.confirm.empty() ? (int32_t)page_id(kConfirmPage) : (int32_t)self_id;
+        const int32_t param = language_pick ? std::atoi(b.transition.c_str() + 9) : theater ? 0 : opener ? target : (b.type != BType::Label && selfsub) ? reload : 0;
         const float scale = b.scale * fit.scale;
         int32_t scale_bits = 0;
 
@@ -2386,6 +2891,7 @@ int build_mod_page(uint8_t* rdram, const std::string& page, uint8_t parent)
                       b.smin, b.smax, b.sstep, b.label_on, b.label_off };
         set_bar_layout(&s_slot[j], b);
         s_slot[j].sound = b.sound;
+        s_slot[j].text = b.text;
         s_slot[j].left_action = b.left_action;
         s_slot[j].right_action = b.right_action;
 
@@ -2558,6 +3064,66 @@ void languages_pass(uint8_t* rdram, recomp_context* ctx)
     rs64::mips::mips_call(rdram, ctx, 0x80087EE8u, {0x17u, 0x7Fu, 0x40u});
 }
 
+bool packs_on_screen(uint8_t* rdram) {
+    return rd_b(rdram, GCMD_OFF + 0x04) == page_id(kTexturePacksPage);
+}
+
+// The TEXTURE PACKS page's rows on screen (fixed when it opened) over the list now.
+ListView packs_view(uint8_t* rdram)
+{
+
+    int rows = 0;
+
+    while (rows < kPackRows && s_slot[rows].set && s_slot[rows].key.rfind(kPackSlotKey, 0) == 0) ++rows;
+
+    const int total = (int)pack_list().size();
+
+    return { total, rows, pack_top(total) };
+}
+
+// Each front-end pass on TEXTURE PACKS with more packs than rows: up / down (and the wheel, the scrollbar) move through the list as on LANGUAGES.
+// The rows relabel themselves (rs64_menu_frame); only the cursor and the first row shown change here.
+void texture_packs_pass(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (!packs_on_screen(rdram)) return;
+
+    const ListView v = packs_view(rdram);
+    const int want_top = s_list_scroll_req.exchange(-1);
+    const int wheel = s_ctl_wheel.exchange(0);
+
+    // A pack added or removed while the page is up (a drop, the folder) changes how many rows it needs: the page reopens itself, once a second at most.
+    static uint32_t s_reopen_ms = 0;
+
+    if (v.visible != std::min(v.total, kPackRows) && !host_press_busy() && SDL_GetTicks() - s_reopen_ms > 1000)
+    {
+        s_reopen_ms = SDL_GetTicks();
+        host_press(rdram, page_id(kTexturePacksPage));
+
+        return;
+    }
+
+    if (v.total <= v.visible) return;
+
+    if (want_top >= 0) s_pack_top = std::clamp(want_top, 0, v.total - v.visible);
+
+    uint32_t p = (uint32_t)rd_w(rdram, PAD_PRESSED);
+
+    if (wheel) p |= wheel > 0 ? kNavUp : kNavDown;
+
+    if (!(p & (kNavUp | kNavDown))) return;
+
+    wr_w(rdram, PAD_PRESSED, (int32_t)(p & ~(kNavUp | kNavDown)));
+
+    const rs64::menu::ScrollPos s = rs64::menu::list_step(rd_b(rdram, GCMD_OFF + 0x94), s_pack_top, (p & kNavUp) ? -1 : 1, v.total, v.visible);
+
+    if (s.sel == rd_b(rdram, GCMD_OFF + 0x94) && s.top == s_pack_top) return;
+
+    s_pack_top = s.top;
+    wr_b(rdram, GCMD_OFF + 0x94, (uint8_t)s.sel);
+    rs64::mips::mips_call(rdram, ctx, 0x80087EE8u, {0x17u, 0x7Fu, 0x40u});
+}
+
 // Each front-end frame: rows the pass rewrote are relaid out in place.
 void languages_frame(uint8_t* rdram, recomp_context* ctx)
 {
@@ -2582,6 +3148,12 @@ void publish_list_view(uint8_t* rdram)
     {
         v = { (int)s_lang.rows.size(), kLangRows, s_lang.pos.top };
         shown = true;
+    }
+
+    if (!shown && packs_on_screen(rdram))
+    {
+        v = packs_view(rdram);
+        shown = v.total > v.visible;
     }
 
     const uint64_t menu = rd_b(rdram, GCMD_OFF + 0x04);
@@ -2638,28 +3210,57 @@ extern "C" int rs64_menu_install_main(uint8_t* rdram)
     const uint8_t menu = rd_b(rdram, GCMD_OFF + 0x04);
 
     // YES/NO confirm screen in place of the menu the entry is on, riding the engine's transitions; YES and NO lead back to that menu.
+    // A host press with no action is a notice: BACK alone.
     if (s_confirm_state == ConfirmState::Pending && menu == s_confirm_menu && !s_confirm_shown)
     {
         const bool page = page_name(menu) != nullptr;
+        const bool notice = confirm_is_notice();
+        const int count = notice ? 1 : 2;
         const int32_t sc = 0x3F800000;
 
         wr_w(rdram, GCMD_OFF + 0x00, (int32_t)alloc_str(rdram, s_confirm_prompt));
-        Slot yes{ (int32_t)alloc_str(rdram, yes_no_text(true)), SUBTYPE_SUBMENU, s_confirm_return, 0, 0, page ? sc : rd_w(rdram, GCMD_OFF + 0x54) };
-        Slot no { (int32_t)alloc_str(rdram, yes_no_text(false)), SUBTYPE_SUBMENU, s_confirm_return, 0, 0, page ? sc : rd_w(rdram, GCMD_OFF + 0x54 + 4) };
+        Slot yes{ (int32_t)alloc_str(rdram, notice ? back_text() : yes_no_text(true)), SUBTYPE_SUBMENU, s_confirm_return, 0, 0, page ? sc : rd_w(rdram, GCMD_OFF + 0x54) };
+
+        // A notice is laid out as the MODS page is: title at the top, the description under it, BACK at the bottom.
+        if (notice && page)
+        {
+            const int16_t base = rd_h(rdram, GCMD_OFF + 0x96);
+
+            wr_h(rdram, GCMD_OFF + 0x52, (int16_t)rs64::menu::title_offset(base, count));
+            yes.y = (int16_t)rs64::menu::row_offset(base, count, 0, rs64::menu::kPageBackY);
+        }
+
         write_slot(rdram, 0, yes);
-        write_slot(rdram, 1, no);
-        s_slot[1].sound = kSfxBack;
-        wr_b(rdram, GCMD_OFF + 0x95, 2);
+
+        if (notice) {
+            s_slot[0].sound = kSfxBack;
+        } else {
+            Slot no{ (int32_t)alloc_str(rdram, yes_no_text(false)), SUBTYPE_SUBMENU, s_confirm_return, 0, 0, page ? sc : rd_w(rdram, GCMD_OFF + 0x54 + 4) };
+
+            write_slot(rdram, 1, no);
+            s_slot[1].sound = kSfxBack;
+        }
+
+        wr_b(rdram, GCMD_OFF + 0x95, (uint8_t)count);
 
         // B on a page's prompt returns to the page, as NO does.
         if (page) wr_b(rdram, GCMD_OFF + 0x05, s_confirm_return);
 
+        // The description font has capitals only.
+        std::string text = s_confirm_text;
+
+        for (char& c : text)
+        {
+            if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        }
+
+        s_confirm_wrapped = wrap_paragraphs(rdram, text, notice ? kNoticeTextLines : kPromptTextLines);
         s_confirm_shown = true;
         s_page_rows = false;
         s_note.reset();
         s_snd_sliders.clear();
 
-        return page ? 2 : -1;
+        return page ? count : -1;
     }
 
     // Any other build while a prompt is pending (B left it): the prompt is over.
@@ -2692,6 +3293,7 @@ extern "C" int rs64_menu_install_main(uint8_t* rdram)
         if (*page == kModTextPage) return mod_text_install(rdram, page_id(kModPage));
         if (*page == kModSettingsPage) return mod_settings_install(rdram, page_id(kModPage));
         if (*page == kLanguagesPage) return languages_install(rdram, page_parent(menu));
+        if (*page == kTexturePacksPage) pack_list_open();
 
         return build_mod_page(rdram, *page, page_parent(menu));
     }
@@ -2752,6 +3354,58 @@ extern "C" int rs64_menu_sfx_swap(recomp_context* ctx)
     return 0;
 }
 
+// The game's sound settings word (mono 0x80) and the STEREO row's label textIds (front end, pause), which read SURROUND while that is chosen.
+constexpr uint32_t kSoundWord = 0x130B50;
+constexpr uint32_t kSoundMono = 0x80;
+constexpr unsigned kStereoTid = 0x74;
+constexpr unsigned kPauseStereoTid = 0x38;
+
+// A on the STEREO row (front end or pause) steps MONO, STEREO, SURROUND. The game flips its mono bit and redraws the row after this, so the bit is set to the opposite of the next mode's.
+extern "C" void rs64_sound_mode_step(uint8_t* rdram)
+{
+
+    using namespace rs64::audio;
+
+    const uint32_t word = (uint32_t)rd_w(rdram, kSoundWord);
+    const SoundMode next = next_sound_mode(sound_mode((word & kSoundMono) != 0, rs64::video::surround()), kSurroundOutput);
+
+    wr_w(rdram, kSoundWord, (int32_t)((next == SoundMode::Mono) ? (word & ~kSoundMono) : (word | kSoundMono)));
+    rs64::video::set_surround(next == SoundMode::Surround);
+}
+
+static void sound_row_confirm(uint8_t* rdram, uint8_t e)
+{
+
+    if (rd_b(rdram, GCMD_OFF + 0x04) != MENU_SOUND_SETTINGS || (int)e != snd_alias_slot(rdram, "stereo")) return;
+
+    rs64_sound_mode_step(rdram);
+}
+
+// A toggle that other rows require rebuilds its page, which opens with the cursor on the first row; the cursor goes back to the toggle.
+std::string s_keep_cursor_key;
+int s_keep_cursor_frames = 0;
+
+static void keep_cursor_on_toggle(uint8_t* rdram)
+{
+
+    if (s_keep_cursor_frames <= 0) return;
+
+    --s_keep_cursor_frames;
+
+    if (rd_b(rdram, GCMD_OFF + 0x94) != 0) return;
+
+    for (int i = 1; i < MAX_ENTRIES; ++i)
+    {
+        if (s_slot[i].set && s_slot[i].key == s_keep_cursor_key)
+        {
+            wr_b(rdram, GCMD_OFF + 0x94, (uint8_t)i);
+            s_keep_cursor_frames = 0;
+
+            return;
+        }
+    }
+}
+
 extern "C" void rs64_menu_confirm_main(uint8_t* rdram)
 {
 
@@ -2761,19 +3415,23 @@ extern "C" void rs64_menu_confirm_main(uint8_t* rdram)
 
     uint8_t e = rd_b(rdram, GCMD_OFF + 0x94);
 
+    if (host_press_confirm(rdram, e)) return;
+
     if (s_confirm_state == ConfirmState::Pending)
     {
         if (rd_b(rdram, GCMD_OFF + 0x04) != s_confirm_menu || !s_confirm_shown) { s_confirm_state = ConfirmState::None; return; }
 
         if (e == 0)
         {
-            if (s_confirm_fn) call_export(rdram, s_confirm_fn); else fire_action(s_confirm_action);
+            if (s_confirm_fn) call_export(rdram, s_confirm_fn); else if (!s_confirm_action.empty()) fire_action(s_confirm_action);
 
             s_confirm_state = ConfirmState::None;
         } else if (e == 1) { s_confirm_state = ConfirmState::None; }
 
         return;
     }
+
+    sound_row_confirm(rdram, e);
 
     if (controls_confirm(rdram, e)) return;
     if (mods_confirm(rdram, e)) return;
@@ -2792,6 +3450,12 @@ extern "C" void rs64_menu_confirm_main(uint8_t* rdram)
     } else if (b.type == BType::Toggle) {
         if (b.toggle_set_fn) call_export(rdram, b.toggle_set_fn); else toggle_flip(b.key);
 
+        if (used_as_condition(b.key))
+        {
+            s_keep_cursor_key = b.key;
+            s_keep_cursor_frames = 60;
+        }
+
         // In-place toggles are emitted as native sub-type 5, so the game re-renders
         // them; reload toggles ride the sub-type-1 self-target. Either way, just flip.
     } else if (b.type == BType::Slider) {
@@ -2801,10 +3465,11 @@ extern "C" void rs64_menu_confirm_main(uint8_t* rdram)
     } else if (!b.confirm.empty()) {
         s_confirm_state = ConfirmState::Pending;
         s_confirm_return = rd_b(rdram, GCMD_OFF + 0x04);
-        s_confirm_menu = s_confirm_return == MENU_MAIN ? page_id(kConfirmPage) : s_confirm_return;
+        s_confirm_menu = page_id(kConfirmPage);
         s_confirm_shown = false;
         s_confirm_action = b.key;
         s_confirm_prompt = b.confirm;
+        s_confirm_text = b.text;
         s_confirm_fn = b.action_fn;
     } else {
 
@@ -3033,6 +3698,9 @@ extern "C" void rs64_menu_pass(uint8_t* rdram, recomp_context* ctx)
     rs64::host::set_flag("menu_page_shown", page_shown ? 1 : 0);
     rs64::host::dispatch(RS64_HOOK_MENU_PAD, rdram, ctx);
 
+    host_press_expire(rdram);
+    mods_drop_pass(rdram);
+
     if (page_shown) {
         page_side_actions(rdram);
         page_row_nav(rdram);
@@ -3042,6 +3710,7 @@ extern "C" void rs64_menu_pass(uint8_t* rdram, recomp_context* ctx)
     controls_pass(rdram, ctx);
     mods_pass(rdram, ctx);
     languages_pass(rdram, ctx);
+    texture_packs_pass(rdram, ctx);
 
     // The pilot-first page or a page opened from it (multiplayer's JOIN GAME list): the exit condition takes either on to mission select.
     const std::vector<uint8_t> chain = page_chain(menu);
@@ -3139,10 +3808,30 @@ extern "C" int rs64_menu_slider_channel(int slot) {
     return ss ? ss->channel : -1;
 }
 
+// The pause STEREO row draws as one centered label naming the mode, as the front end's row does.
+extern "C" int rs64_pause_sound_row(unsigned textId)
+{
+    return textId == kPauseStereoTid;
+}
+
 // Override a textId's returned string (hook: getGameOrFrontText jr-ra 0x800558c4):
 // mod slider OFF/MAX endpoints, and in-place game-settings toggle labels.
 extern "C" unsigned rs64_gof_override(uint8_t* rdram, unsigned textId)
 {
+
+    // Each id is the STEREO label only in its own text file: in the game's file 0x74 is the craft-select hangar's title.
+    const bool front = rs64::lang::front_text_loaded();
+
+    if (front && textId == kStereoTid && rs64::audio::kSurroundOutput && rs64::video::surround()) return alloc_str(rdram, "SURROUND");
+
+    if (!front && textId == kPauseStereoTid)
+    {
+        const bool mono = ((uint32_t)rd_w(rdram, kSoundWord) & kSoundMono) != 0;
+        const bool surround = rs64::audio::kSurroundOutput && rs64::video::surround();
+
+        return alloc_str(rdram, mono ? "MONO" : (surround ? "SURROUND" : "STEREO"));
+    }
+
     // In-place game_settings toggles: the replaced native toggle's label textIds show
     // the mod's labels, reflecting the mod's own state.
     for (const auto& t : s_inplace_tgls) {
@@ -3168,8 +3857,13 @@ extern "C" unsigned rs64_gof_override(uint8_t* rdram, unsigned textId)
 static void note_frame(uint8_t* rdram, recomp_context* ctx)
 {
 
-    const bool here = s_note.has_value() && rd_b(rdram, GCMD_OFF + 0x04) == s_note_menu && button_visible(rdram, *s_note);
-    std::string t;
+    // A confirm prompt's text takes the slot once the MODS screens have let it go.
+    const bool confirm = confirm_prompt_shown() && !s_confirm_wrapped.empty();
+
+    if (confirm && mods_desc_busy()) return;
+
+    const bool here = !confirm && s_note.has_value() && rd_b(rdram, GCMD_OFF + 0x04) == s_note_menu && button_visible(rdram, *s_note);
+    std::string t = confirm ? s_confirm_wrapped : std::string{};
 
     if (here)
     {
@@ -3177,10 +3871,12 @@ static void note_frame(uint8_t* rdram, recomp_context* ctx)
             if (c == ' ' || font_glyph(rdram, kModsDescFont, c) >= 0) t += c;
     }
 
+    // Back on a MODS screen, which has drawn its own text.
     if (t != s_note_text)
     {
         s_note_text = t;
-        mods_draw_desc(rdram, ctx, t, here && s_note->y ? s_note->y : kModsTopY);
+
+        if (!t.empty() || !mods_desc_busy()) mods_draw_desc(rdram, ctx, t, here && s_note->y ? s_note->y : kModsTopY);
     }
 
     if (!t.empty()) rs64::mips::mips_call(rdram, ctx, 0x80061C74u, {kModsDescFont, kModsDescFontSlot, 0xFEu});
@@ -3198,6 +3894,7 @@ extern "C" void rs64_menu_frame(uint8_t* rdram, recomp_context* ctx)
     publish_list_view(rdram);
     publish_input_boxes(rdram);
     note_frame(rdram, ctx);
+    keep_cursor_on_toggle(rdram);
 
     bool lock_shown = false;
 

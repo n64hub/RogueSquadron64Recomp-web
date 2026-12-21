@@ -55,7 +55,7 @@ RT64's own pause (F4) only freezes the picture: it drops new display lists while
 
 Clocks:
 
-- `ingame` counts mission frames while recording or replaying (`ROGUESQ_LS_RECORD`, `ROGUESQ_LS_REPLAY`); these are the recording's frame numbers. With `ROGUESQ_LS_EACH_MISSION=1` it starts over at every mission. `ls` is still accepted as its old name.
+- `ingame` counts frames since the mission started, in every mission but the attract demos. While recording or replaying (`ROGUESQ_LS_RECORD`, `ROGUESQ_LS_REPLAY`) these are the recording's frame numbers. With `ROGUESQ_LS_EACH_MISSION=1` it starts over at every mission. `ls` is still accepted as its old name.
 - The overlay's `Clocks` line shows one clock: the cutscene (with its level, intro / outro / special, and `AT THE MOVIES` when the viewer plays it) or crawl when one plays, plus `ingame` in a recording or replay, otherwise the current game state.
 - `nav` counts game frames since the game read the A press that ends a `menu:` path (the boot target's or a `nav {menu}`). A raw `call("pause_at", {..., "after": n})` holds only once the clock has restarted more than n times, so a client can read the count, send `nav`, and pause without racing the press.
 - A clock that starts over drops its old frame. `pause_at(..., next=true)` holds only after its clock has started over: frame N of the next cutscene or the next chained mission. `frame_info` and the held picture list each clock's restart count (`restarts`).
@@ -82,7 +82,7 @@ Inspection tools (`frame_summary`, `list_draws`, `get_draw`, `dump_texture`, `vi
 
 ## Input
 
-- `press` holds controller-1 buttons or the stick for N display lists (or until `release`), injected where the BOOT_TARGET driver injects, ahead of keyboard and gamepad. From a freeze, `press` then `step N` plays exactly N frames of that input. Menus and levels are still reached with `launch`'s `ROGUESQ_BOOT_TARGET`: the nav sequencer only runs from boot.
+- `press` holds controller-1 buttons or the stick for N display lists (or until `release`), injected where the BOOT_TARGET driver injects, ahead of keyboard and gamepad. From a freeze, `press` then `step N` plays exactly N frames of that input. Reach a menu page with `call("nav", {"menu": ...})` (see [Settings and menus](#settings-and-menus)), not with presses. Levels are still reached with `launch`'s `ROGUESQ_BOOT_TARGET`.
 - `mouse(actions, delay_ms=150)` sends mouse input in client pixels: `move:x:y`, `click:x:y`, `down`/`up` (optional `:x:y`), `rclick`, `wheel:n` (horizontal, + right) and `vwheel:n` (vertical, + up). The bridge pushes the events into SDL's queue with their own mouse id, which the menus accept without window focus, so the real cursor is untouched.
 - `type_text(text, backspaces, delay_ms=350)` types on the PASSCODES and ENTER NAME letter wheels. Each character is posted to the game window as `WM_CHAR` (SDL_TEXTINPUT) and Backspace as a key down/up, so the window needs no focus. The game must be running, not frozen. Enter on PASSCODES submits the code (ENTER CODE); on ENTER NAME it adds the current letter.
 
@@ -93,6 +93,7 @@ Inspection tools (`frame_summary`, `list_draws`, `get_draw`, `dump_texture`, `vi
 - `menu()` (also `frame_info`'s `menu`) reports the front-end page: title, entries, cursor row and `path`, the pages from MAIN MENU to it (depth = its length). A page seen earlier in the path cuts it back, as backing out does, and a mission clears it. The host tracks it each present from `gCurrentMenuData` (`track_menu` in `nav_sequencer.cpp`); game state ids name the screen, not its depth.
 - `call("nav", {"menu": "OPTIONS/GAME SETTINGS"})` backs out to the main menu and selects that path. `{"next_level": n}` starts the next mission of a `ROGUESQ_NAV_CHAIN` run, in craft `{"craft": c}` if given.
 - `call("pause_menu", {})` reports the in-mission pause page (0 root, 1 GAME SETTINGS, 2 SOUND SETTINGS, 3 abort confirm, 4+ mod pages, -1 closed) and its cursor. `{"page": n}` or `{"page": "display"}` (a mod page name) moves the open page's cursor onto the entry that opens that page, so a `press` of A and a `step` from a held frame open it on the same frame every run.
+- `call("drop_file", {"path": ...})` drops a file on the game window as the desktop does (a mod drop at the main menu or MODS). It installs into the exe folder's `mods_pending/` and, on the next start, its `mods/`, so remove what a test installs.
 - `set_config` applies Configuration-tab settings as the F1 tab does.
 - `rt_features` flips the RS64 RT passes (a feature pinned by its env var stays put).
 - `render_toggles` sets texture replacement (F4) and ViewRDRAM (F3).

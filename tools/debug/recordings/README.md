@@ -6,7 +6,7 @@ Run outputs (`.replay.hash`, logs) go to `logs/`, not here. Record and replay in
 
 ## Mission recordings
 
-A recording (header `rs64-ls v2`, `ROGUESQ_LS_RECORD` / `ROGUESQ_LS_REPLAY`) starts at mission frame 0 with the game's own RNG state (saved as `seed=` and restored by the replay; `ROGUESQ_LS_SEED` forces one) and plays like normal play: the draw distance's wider unit active range and the widescreen view tests stay on (`live=1`), and the replay takes the recorded widescreen and draw distance. Recordings without `live=1` replay with those stock, as they were recorded. It runs at the logic rate it was recorded at (`hz=` in the header: the TARGET FPS setting, up to 240; 30 when absent). Above 30 it records on real time and stores each frame's dt, so it plays at normal speed even when the frame rate dips, and a replay steps the same dts frame-exact at any `ROGUESQ_SPEED`. Used for bit-exact determinism checks against a `.hash` baseline, exact-frame repros and co-op runs (`ROGUESQ_MP_PAD`, `ROGUESQ_LS_PAD2_REPLAY`).
+A recording (header `rs64-ls v2`, `ROGUESQ_LS_RECORD` / `ROGUESQ_LS_REPLAY`) starts at mission frame 0 with the game's own RNG state (saved as `seed=` and restored by the replay; `ROGUESQ_LS_SEED` forces one) and plays like normal play: the draw distance's wider unit active range and the widescreen view tests stay on (`live=1`), and the replay takes the recorded widescreen and draw distance. Skip Any Cutscene is saved as `skip_any=1` and the replay plays with it (off when absent), then gives the player's own setting back. Recordings without `live=1` replay with those stock, as they were recorded. It runs at the logic rate it was recorded at (`hz=` in the header: the TARGET FPS setting, up to 240; 30 when absent). Above 30 it records on real time and stores each frame's dt, so it plays at normal speed even when the frame rate dips, and a replay steps the same dts frame-exact at any `ROGUESQ_SPEED`. Used for bit-exact determinism checks against a `.hash` baseline, exact-frame repros and co-op runs (`ROGUESQ_MP_PAD`, `ROGUESQ_LS_PAD2_REPLAY`).
 
 A mission recording `<name>.rec` sits next to its baseline `<name>.rec.hash`, the per-frame state hashes written while recording. A recording without a `.hash` is input-only.
 
@@ -101,11 +101,14 @@ The `mos_eisley.rec` baseline was recorded with the `larger_object_pool.nrm` mod
 
 ### 20 CHICKEN (ai/)
 
-`ai/` holds recordings an agent played through the rs64 MCP, one `<id>-<mission>` folder per level, kept apart from hand-played runs.
+`ai/` holds recordings an agent played, one `<id>-<mission>` folder per level, kept apart from hand-played runs. `claude/` runs were flown by hand through the rs64 MCP. `jev/` runs come from `tools/debug/mcp/chicken_agent.py`.
 
 | File | Kind | Contents |
 | --- | --- | --- |
-| `chicken_try6.rec` | Mission, no baseline | Agent-played AT-ST run with recorded head aim, 3238 frames: first base cleared, bunker opened, rebel pilots leave it ~frame 2440. A checkpoint to continue from with `ROGUESQ_LS_RESUME`, not a test |
+| `claude/chicken_try6.rec` | Mission, no baseline | AT-ST run with recorded head aim, 3238 frames: first base cleared, bunker opened, rebel pilots leave it ~frame 2440. A checkpoint to continue from with `ROGUESQ_LS_RESUME`, not a test |
+| `jev/chicken_agent_rules_20261216_103045.rec` (+ `.hash`) | Mission | 12836 frames, AT-ST, rules policy, no damage taken: all 15 pilots killed, played to mission complete |
+| `jev/chicken_agent_jev_20261216_120503.rec` (+ `.hash`) | Mission | 15128 frames, AT-ST, Jev policy: all 15 pilots killed, played to mission complete |
+| `jev/chicken_agent_rules_20261216_132021.rec` (+ `.hash`) | Mission | 11300 frames, AT-ST, rules policy, no damage taken: the fastest CHICKEN run, played to mission complete. Used by the smoke `achievements` and `all_mods` runs |
 
 ## Scripts
 

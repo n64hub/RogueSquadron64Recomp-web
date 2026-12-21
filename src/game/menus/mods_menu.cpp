@@ -8,6 +8,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -143,8 +148,32 @@ int s_mods_return_top = 0;
 bool s_mods_start_taken = false;
 mp::Start s_mods_start;
 
+// A dropped mod's result under the page title until the cursor moves, and whether one waits for the next start.
+std::string s_mods_notice;
+bool s_mods_staged = false;
+
+// RESTART REQUIRED: a mod installed, or the order or a mod that loads once changed. The log notes each change.
+bool mods_restart_needed()
+{
+
+    static bool s_logged = false;
+    const bool now = s_mods_staged || mp::needs_restart(s_mods_start, s_mods.list);
+
+    if (now != s_logged) fprintf(stderr, "[mods] restart %s\n", now ? "required" : "no longer required");
+
+    s_logged = now;
+
+    return now;
+}
+
+// A YES / NO prompt drawn in the MODS page's place is not the page.
 bool mods_on_screen(uint8_t* rdram) {
-    return s_mods.shown && rd_b(rdram, GCMD_OFF + 0x04) == page_id(kModsPage);
+    return s_mods.shown && !confirm_prompt_shown() && rd_b(rdram, GCMD_OFF + 0x04) == page_id(kModsPage);
+}
+
+// The MODS screens still own the description slot: mods_pass clears it when they are left, and they draw it when they open.
+bool mods_desc_busy() {
+    return s_mods.shown || s_modp.shown || s_text.shown;
 }
 
 bool mod_page_on_screen(uint8_t* rdram) {
@@ -183,6 +212,15 @@ std::string mod_file_text(const std::string& id, const char* file)
     const std::vector<char> raw = recomp::mods::read_mod_file(id, file, exists);
 
     return exists ? std::string(raw.begin(), raw.end()) : std::string{};
+}
+
+// A mod's "titles" override of the MODS page names the drop result page too.
+std::string mods_title()
+{
+
+    const auto it = config().titles.find(kModsPage);
+
+    return it != config().titles.end() && !it->second.text.empty() ? it->second.text : mods_text("title", "MODS", "MODS", "MODS");
 }
 
 std::string mod_text_title(int which) {
@@ -232,6 +270,11 @@ std::string mods_wrap_desc(uint8_t* rdram, const std::string& text, int lines)
     auto width = [rdram](const std::string& x) { return font_width(rdram, kModsDescFont, x, kModsDescGap); };
 
     return mp::wrap_text(t, width, kModsDescWidth, lines);
+}
+
+// Text wrapped to at most lines description lines, each of its own lines (a dropped mod's result) starting a new one.
+std::string wrap_paragraphs(uint8_t* rdram, const std::string& s, int lines) {
+    return mp::wrap_paragraphs(s, [rdram](const std::string& line, int left) { return mods_wrap_desc(rdram, line, left); }, lines);
 }
 
 // A mod page's text: the version and authors line, then the whole description (or why the mod failed to open).
@@ -336,7 +379,7 @@ int mods_install(uint8_t* rdram, uint8_t parent)
         s_mods_start_taken = true;
     }
 
-    s_mods.restart_shown = mp::needs_restart(s_mods_start, s_mods.list);
+    s_mods.restart_shown = mods_restart_needed();
 
     s_mods.rows = std::min(kModsRows, (int)s_mods.list.mods.size());
     s_mods.folder_slot = kModsFolder ? s_mods.rows : -1;
@@ -368,7 +411,7 @@ int mods_install(uint8_t* rdram, uint8_t parent)
     std::memcpy(&row_sc, &kModsRowScale, 4);
 
     // A mod's own title override still wins.
-    wr_w(rdram, GCMD_OFF + 0x00, (int32_t)alloc_str(rdram, mods_text("title", "MODS", "MODS", "MODS")));
+    wr_w(rdram, GCMD_OFF + 0x00, (int32_t)alloc_str(rdram, mods_title()));
     wr_h(rdram, GCMD_OFF + 0x52, (int16_t)rs64::menu::title_offset(base, count));
     apply_title(rdram, kModsPage);
 
@@ -506,7 +549,7 @@ int mod_page_install(uint8_t* rdram, uint8_t parent)
 
     const int back = s_modp.back_slot;
 
-    s_mods.restart_shown = mp::needs_restart(s_mods_start, s_mods.list);
+    s_mods.restart_shown = mods_restart_needed();
     write_live(rdram, s_modp.back_buf, mods_back_text());
     write_slot(rdram, back, Slot{ (int32_t)s_modp.back_buf, SUBTYPE_SUBMENU, parent, 0, mods_offset(base, count, back, rs64::menu::kPageBackY), 0x3F800000 });
     s_slot[back].sound = kSfxBack;
@@ -586,7 +629,7 @@ bool mod_page_change(int slot, int dir)
         m.enabled = !m.enabled;
         recomp::mods::enable_mod(m.id, m.enabled);
 
-        fprintf(stderr, "[mods] %s %s\n", m.id.c_str(), m.enabled ? "on" : "off");
+        fprintf(stderr, "[mods] %s %s%s\n", m.id.c_str(), m.enabled ? "on" : "off", m.runtime_toggleable ? "" : ", applies after a restart");
     } else if (slot == kModPrioritySlot) {
         const int to = mp::move_mod(s_mods.list, k, dir);
 
@@ -833,7 +876,7 @@ std::string s_img_id;
 bool s_img_has = false;
 
 // The texture record table (*0x80128F08, *0x80128EF0 records of 0x24: name at +0x14, pixels at +0x10).
-uint32_t mod_image_texture(uint8_t* rdram, const std::string& name)
+uint32_t menu_texture(uint8_t* rdram, const std::string& name)
 {
 
     const uint32_t table = (uint32_t)rd_w(rdram, 0x00128F08u) - 0x80000000u;
@@ -852,8 +895,50 @@ uint32_t mod_image_texture(uint8_t* rdram, const std::string& name)
     return 0;
 }
 
-// The tiles' pixels from the mod's thumb.png (each texture stores odd rows with their 4-byte words swapped, as the game's loader leaves them);
-// false when the mod has no image or the model's textures are not loaded.
+// Each texture stores odd rows with their 4-byte words swapped, as the game's loader leaves them.
+void write_menu_texture(uint8_t* rdram, uint32_t data, const uint16_t* px, int w, int h)
+{
+
+    for (int y = 0; y < h; ++y)
+    {
+        for (int x = 0; x < w; ++x)
+        {
+            const uint32_t at = (uint32_t)(y * w + x) * 2 ^ (y & 1 ? 4u : 0u);
+
+            wr_h(rdram, data + at, (int16_t)px[(size_t)y * w + x]);
+        }
+    }
+}
+
+// As loadControllerModel sets up the controller (load_hmt_and_hob, walkMeshdef0List by object name, 0x8005955C); 0 when the mesh is missing.
+uint32_t load_menu_model(uint8_t* rdram, recomp_context* ctx, const std::string& name)
+{
+
+    rs64::mips::mips_call(rdram, ctx, 0x8005645Cu, {alloc_str(rdram, "frontend/controller/" + name), 0u, 0u, 0u});
+
+    const uint32_t mesh = rs64::mips::mips_call(rdram, ctx, 0x80056EB0u, {alloc_str(rdram, name)}).v0;
+
+    if (mesh) rs64::mips::mips_call(rdram, ctx, 0x8005955Cu, {mesh, 0u, 0x01060000u, 0u});
+
+    return mesh;
+}
+
+// The mesh submitted in the controller's place, in the frame's model pass. The third argument is the sway's clock (each tilt is sinf of it):
+// still passes 0, which holds the model in its rest pose.
+void draw_menu_model(uint8_t* rdram, recomp_context* ctx, uint32_t mesh, bool still)
+{
+
+    const float shown = 1.0f;
+    uint32_t shown_bits = 0;
+    const int32_t keep = rd_w(rdram, kMenuModel);
+
+    std::memcpy(&shown_bits, &shown, 4);
+    wr_w(rdram, kMenuModel, (int32_t)mesh);
+    rs64::mips::mips_call(rdram, ctx, 0x800B9994u, {kMenuModelScene, shown_bits, still ? 0u : (uint32_t)rd_w(rdram, kMenuModelArg), 0u});
+    wr_w(rdram, kMenuModel, keep);
+}
+
+// The tiles' pixels from the mod's thumb.png; false when the mod has no image or the model's textures are not loaded.
 bool mod_image_write(uint8_t* rdram, const std::string& id)
 {
 
@@ -869,19 +954,11 @@ bool mod_image_write(uint8_t* rdram, const std::string& id)
 
     for (int t = 0; t < kImgCols * kImgRows; ++t)
     {
-        const uint32_t data = mod_image_texture(rdram, "modimg_" + std::to_string(t));
+        const uint32_t data = menu_texture(rdram, "modimg_" + std::to_string(t));
 
         if (!data) return false;
 
-        for (int y = 0; y < kImgTileH; ++y)
-        {
-            for (int x = 0; x < kImgTileW; ++x)
-            {
-                const uint32_t at = (uint32_t)(y * kImgTileW + x) * 2 ^ (y & 1 ? 4u : 0u);
-
-                wr_h(rdram, data + at, (int16_t)tiles[((size_t)t * kImgTileH + y) * kImgTileW + x]);
-            }
-        }
+        write_menu_texture(rdram, data, &tiles[(size_t)t * kImgTileH * kImgTileW], kImgTileW, kImgTileH);
     }
 
     return true;
@@ -891,21 +968,10 @@ bool mod_image_write(uint8_t* rdram, const std::string& id)
 void mods_image_load(uint8_t* rdram, recomp_context* ctx)
 {
 
-    s_img_mesh = 0;
     s_img_id.clear();
-    rs64::mips::mips_call(rdram, ctx, 0x8005645Cu, {alloc_str(rdram, "frontend/controller/mod_image"), 0u, 0u, 0u});
+    s_img_mesh = load_menu_model(rdram, ctx, "mod_image");
 
-    const uint32_t mesh = rs64::mips::mips_call(rdram, ctx, 0x80056EB0u, {alloc_str(rdram, "mod_image")}).v0;
-
-    if (!mesh)
-    {
-        fprintf(stderr, "[mods] image model not found\n");
-
-        return;
-    }
-
-    rs64::mips::mips_call(rdram, ctx, 0x8005955Cu, {mesh, 0u, 0x01060000u, 0u});
-    s_img_mesh = mesh;
+    if (!s_img_mesh) fprintf(stderr, "[mods] image model not found\n");
 }
 
 // Each front-end frame on a mod page with an image: the model is submitted in the controller's place.
@@ -920,16 +986,7 @@ void mod_image_frame(uint8_t* rdram, recomp_context* ctx)
         s_img_has = mod_image_write(rdram, s_modp.id);
     }
 
-    if (!s_img_has) return;
-
-    const float shown = 1.0f;
-    uint32_t shown_bits = 0;
-    const int32_t keep = rd_w(rdram, kMenuModel);
-
-    std::memcpy(&shown_bits, &shown, 4);
-    wr_w(rdram, kMenuModel, (int32_t)s_img_mesh);
-    rs64::mips::mips_call(rdram, ctx, 0x800B9994u, {kMenuModelScene, shown_bits, (uint32_t)rd_w(rdram, kMenuModelArg), 0u});
-    wr_w(rdram, kMenuModel, keep);
+    if (s_img_has) draw_menu_model(rdram, ctx, s_img_mesh);
 }
 
 // Each front-end frame on the mod page: its description, and the rows and BACK line that changed.
@@ -955,7 +1012,7 @@ void mod_page_frame(uint8_t* rdram, recomp_context* ctx)
         if (s_modp.dirty & (1u << i)) write_live(rdram, s_modp.bufs[i], mod_page_row_text(i, s_mods.list.mods[k], k));
     }
 
-    const bool restart = mp::needs_restart(s_mods_start, s_mods.list);
+    const bool restart = mods_restart_needed();
 
     if (restart != s_mods.restart_shown)
     {
@@ -1272,6 +1329,8 @@ void mods_frame(uint8_t* rdram, recomp_context* ctx)
 
     if (slot != s_mods.last_slot)
     {
+        if (s_mods.last_slot >= 0) s_mods_notice.clear();
+
         s_mods.last_slot = slot;
 
         if (slot < s_mods.rows) s_mods.list.pos.sel = s_mods.list.pos.top + slot;
@@ -1280,6 +1339,13 @@ void mods_frame(uint8_t* rdram, recomp_context* ctx)
     }
 
     // The description belongs to the mod under the cursor: OPEN MODS FOLDER and BACK show none (an empty list still says so).
+    // Each dropped mod's result starts a line of its own.
+    if (s_mods.desc_dirty && !s_mods_notice.empty())
+    {
+        s_mods.desc_dirty = false;
+        mods_draw_desc(rdram, ctx, wrap_paragraphs(rdram, s_mods_notice, kModsDescLines));
+    }
+
     if (s_mods.desc_dirty)
     {
         s_mods.desc_dirty = false;
@@ -1296,7 +1362,7 @@ void mods_frame(uint8_t* rdram, recomp_context* ctx)
         if (s_mods.dirty & (1u << i)) write_live(rdram, s_mods.bufs[i], mods_slot_text(i));
     }
 
-    const bool restart = mp::needs_restart(s_mods_start, s_mods.list);
+    const bool restart = mods_restart_needed();
 
     if (restart != s_mods.restart_shown)
     {
@@ -1308,4 +1374,421 @@ void mods_frame(uint8_t* rdram, recomp_context* ctx)
     rs64::mips::mips_call(rdram, ctx, 0x800C4C8Cu, {GCMD, s_mods.dirty, 0u});
     s_mods.dirty = 0;
 }
+
+// ---- Installing a dropped mod ----
+
+namespace fs = std::filesystem;
+
+// A mod file and its mod.json's id, display name and version (id empty when it has no valid mod.json).
+struct ModFile {
+    fs::path file;
+    std::vector<char> bytes;
+    std::string id, name;
+    recomp::Version version{};
+};
+
+// Files dropped on the window (SDL thread) and when; a drop made outside the main menu and MODS, or taken later than kDropMaxMs, is ignored.
+std::mutex s_dropped_mutex;
+std::vector<std::pair<std::string, uint32_t>> s_dropped;
+constexpr uint32_t kDropMaxMs = 1000;
+
+// Drops within kDropBatchMs of the last one add to its notice.
+uint32_t s_last_drop_ms = 0;
+constexpr uint32_t kDropBatchMs = 2000;
+
+// Mods taken from drops, installed one at a time on the menu they were dropped on; the one its replace prompt asks about.
+std::vector<ModFile> s_drop_queue;
+ModFile s_drop_asked;
+
+// The press a drop made (a replace prompt, or with no action the main menu's result page), kept to make again if the menu did not take it.
+struct DropPress {
+    bool open = false;
+    int tries = 0;
+    uint8_t target = 0;
+    std::string prompt, action, text;
+    bool retry = false;
+};
+
+DropPress s_drop_press;
+constexpr int kDropPressTries = 8;
+constexpr const char* kInstallAction = "install_dropped_mod";
+
+void drop_press(uint8_t* rdram, uint8_t target, const std::string& prompt, const std::string& action, const std::string& text)
+{
+
+    s_drop_press = { true, 0, target, prompt, action, text };
+    s_drop_press.retry = !host_press(rdram, target, prompt, action, text);
+}
+
+constexpr const char* kModExt = ".nrm";
+
+// The running game holds its mod files open, so installs wait here until the next start (apply_pending_mods).
+fs::path pending_dir() {
+    return recomp::mods::get_mods_directory().parent_path() / "mods_pending";
+}
+
+std::vector<char> read_bytes(const fs::path& p)
+{
+
+    std::ifstream f(p, std::ios::binary);
+
+    return { std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>() };
+}
+
+bool read_manifest(ModFile& m)
+{
+
+    recomp::mods::ModOpenError err = recomp::mods::ModOpenError::Good;
+    const recomp::mods::ZipModFileHandle zip(std::span<const uint8_t>((const uint8_t*)m.bytes.data(), m.bytes.size()), err);
+
+    if (err != recomp::mods::ModOpenError::Good) return false;
+
+    bool exists = false;
+    const std::vector<char> text = zip.read_file("mod.json", exists);
+    const nlohmann::json j = exists ? nlohmann::json::parse(text.begin(), text.end(), nullptr, false) : nlohmann::json{};
+
+    auto str = [&j](const char* k) {
+        const auto it = j.is_object() ? j.find(k) : j.end();
+
+        return it != j.end() && it->is_string() ? it->get<std::string>() : std::string{};
+    };
+
+    m.id = str("id");
+    m.name = str("display_name");
+
+    if (m.name.empty()) m.name = m.id;
+    if (!recomp::Version::from_string(str("version"), m.version)) m.id.clear();
+
+    return !m.id.empty();
+}
+
+bool has_ext(const fs::path& p, const char* ext)
+{
+
+    std::string e = p.extension().string();
+
+    std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+
+    return e == ext;
+}
+
+// The mods in a dropped file: an .nrm, a .zip that is one (mod.json at its root) or the .nrm files inside a .zip. Anything else is one entry with no id.
+std::vector<ModFile> dropped_mods(const fs::path& p)
+{
+
+    ModFile whole{ p.filename(), read_bytes(p) };
+
+    if (has_ext(p, kModExt) || !has_ext(p, ".zip"))
+    {
+        read_manifest(whole);
+
+        return { std::move(whole) };
+    }
+
+    if (read_manifest(whole))
+    {
+        whole.file.replace_extension(kModExt);
+
+        return { std::move(whole) };
+    }
+
+    std::vector<ModFile> out;
+    mz_zip_archive zip{};
+
+    if (mz_zip_reader_init_mem(&zip, whole.bytes.data(), whole.bytes.size(), 0))
+    {
+        for (mz_uint i = 0; i < mz_zip_reader_get_num_files(&zip); ++i)
+        {
+            char name[512] = {};
+
+            if (mz_zip_reader_is_file_a_directory(&zip, i) || !mz_zip_reader_get_filename(&zip, i, name, sizeof(name))) continue;
+
+            const fs::path entry = fs::path(std::u8string((const char8_t*)name)).filename();
+
+            if (!has_ext(entry, kModExt)) continue;
+
+            size_t size = 0;
+            void* data = mz_zip_reader_extract_to_heap(&zip, i, &size, 0);
+
+            if (!data) continue;
+
+            ModFile m{ entry, std::vector<char>((char*)data, (char*)data + size) };
+
+            mz_free(data);
+            read_manifest(m);
+            out.push_back(std::move(m));
+        }
+
+        mz_zip_reader_end(&zip);
+    }
+
+    if (out.empty()) out.push_back(std::move(whole));
+
+    return out;
+}
+
+// The mods in a folder (.nrm files), with their paths.
+std::vector<std::pair<fs::path, ModFile>> folder_mods(const fs::path& dir)
+{
+
+    std::vector<std::pair<fs::path, ModFile>> out;
+    std::error_code ec;
+
+    for (const auto& e : fs::directory_iterator(dir, ec))
+    {
+        if (!e.is_regular_file(ec) || !has_ext(e.path(), kModExt)) continue;
+
+        ModFile m{ e.path().filename(), read_bytes(e.path()) };
+
+        if (read_manifest(m)) out.emplace_back(e.path(), std::move(m));
+    }
+
+    return out;
+}
+
+// Whether a mod folder (a mod.json in a folder of its own, as the bundled mods ship) has this id.
+bool folder_mod_has_id(const std::string& id)
+{
+
+    std::error_code ec;
+
+    for (const auto& e : fs::directory_iterator(recomp::mods::get_mods_directory(), ec))
+    {
+        if (!e.is_directory(ec)) continue;
+
+        const std::vector<char> text = read_bytes(e.path() / "mod.json");
+        const nlohmann::json j = nlohmann::json::parse(text.begin(), text.end(), nullptr, false);
+
+        if (j.is_object() && j.contains("id") && j["id"] == id) return true;
+    }
+
+    return false;
+}
+
+std::string notice_name(const ModFile& m) {
+    return mp::menu_upper(m.id.empty() ? m.file.filename().string() : m.name + " " + m.version.to_string(), mp::kNameMax * 2);
+}
+
+void add_notice(const ModFile& m, const std::string& what)
+{
+
+    if (!s_mods_notice.empty()) s_mods_notice += "\n";
+
+    s_mods_notice += notice_name(m) + " - " + what;
+    mods_mark_all();
+}
+
+// Writes the mod to the pending folder, in place of a pending copy of it under another name.
+void stage_mod(const ModFile& m)
+{
+
+    std::error_code ec;
+    const fs::path dir = pending_dir();
+
+    fs::create_directories(dir, ec);
+
+    for (const auto& [path, other] : folder_mods(dir))
+    {
+        if (other.id == m.id && path.filename() != m.file) fs::remove(path, ec);
+    }
+
+    std::ofstream f(dir / m.file, std::ios::binary | std::ios::trunc);
+
+    f.write(m.bytes.data(), (std::streamsize)m.bytes.size());
+
+    if (!f.good())
+    {
+        fprintf(stderr, "[mods] drop: could not write %s\n", (dir / m.file).string().c_str());
+
+        add_notice(m, mods_text("drop_failed", "COULD NOT BE INSTALLED", "KONNTE NICHT INSTALLIERT WERDEN", "INSTALLATION IMPOSSIBLE"));
+
+        return;
+    }
+
+    s_mods_staged = true;
+
+    fprintf(stderr, "[mods] drop: %s %s staged as %s\n", m.id.c_str(), m.version.to_string().c_str(), m.file.string().c_str());
+
+    add_notice(m, mods_text("drop_installed", "INSTALLED - RESTART TO LOAD", "INSTALLIERT - NEUSTART ZUM LADEN", "INSTALLE - REDEMARRER POUR CHARGER"));
+}
+
+void mods_install_dropped() {
+    stage_mod(s_drop_asked);
+}
+
+// One dropped mod against the mods folder and the pending one (pending first: it is what the next start loads).
+void install_dropped(uint8_t* rdram, ModFile m)
+{
+
+    std::vector<std::pair<fs::path, ModFile>> have = folder_mods(pending_dir());
+
+    for (auto& f : folder_mods(recomp::mods::get_mods_directory())) have.push_back(std::move(f));
+
+    const auto it = std::find_if(have.begin(), have.end(), [&m](const auto& h) { return !m.id.empty() && h.second.id == m.id; });
+    const bool found = it != have.end();
+    const int cmp = found ? (m.version > it->second.version) - (m.version < it->second.version) : 0;
+    const mp::Install kind = mp::install_kind(!m.id.empty(), found, found && it->second.bytes == m.bytes, cmp);
+
+    fprintf(stderr, "[mods] drop: %s (%s) kind %d\n", m.file.string().c_str(), m.id.c_str(), (int)kind);
+
+    if (kind == mp::Install::NotMod)
+    {
+        add_notice(m, mods_text("drop_not_mod", "NOT A MOD", "KEIN MOD", "PAS UN MOD"));
+
+        return;
+    }
+
+    // A drop never deletes a folder.
+    if (kind == mp::Install::New && folder_mod_has_id(m.id))
+    {
+        add_notice(m, mods_text("drop_folder", "ALREADY INSTALLED AS A FOLDER", "BEREITS ALS ORDNER INSTALLIERT", "DEJA INSTALLE EN DOSSIER"));
+
+        return;
+    }
+
+    if (kind == mp::Install::Identical)
+    {
+        add_notice(m, mods_text("drop_same", "ALREADY INSTALLED", "BEREITS INSTALLIERT", "DEJA INSTALLE"));
+
+        return;
+    }
+
+    if (kind == mp::Install::New)
+    {
+        stage_mod(m);
+
+        return;
+    }
+
+    const std::string verb = kind == mp::Install::Update ? mods_text("drop_update", "UPDATE", "AKTUALISIEREN", "METTRE A JOUR")
+                           : kind == mp::Install::Downgrade ? mods_text("drop_downgrade", "DOWNGRADE", "AELTERE VERSION", "RETROGRADER")
+                           : mods_text("drop_replace", "REPLACE", "ERSETZEN", "REMPLACER");
+
+    const std::string name = m.name;
+
+    s_drop_asked = std::move(m);
+    drop_press(rdram, page_id(kConfirmPage), verb + "?", kInstallAction, name);
+}
+
+std::vector<std::pair<std::string, uint32_t>> take_dropped()
+{
+
+    std::lock_guard lock(s_dropped_mutex);
+
+    return std::exchange(s_dropped, {});
+}
+
+void mods_drop_pass(uint8_t* rdram)
+{
+
+    const std::vector<std::pair<std::string, uint32_t>> taken = take_dropped();
+    const uint8_t menu = rd_b(rdram, GCMD_OFF + 0x04);
+    const bool at_mods = menu == page_id(kModsPage);
+
+    for (const auto& [path, ms] : taken)
+    {
+        if (SDL_GetTicks() - ms > kDropMaxMs || (menu != MENU_MAIN && !at_mods))
+        {
+            fprintf(stderr, "[mods] drop ignored outside the main menu and MODS: %s\n", path.c_str());
+
+            continue;
+        }
+
+        // Files dragged together arrive as separate drops.
+        if (s_drop_queue.empty() && ms - s_last_drop_ms > kDropBatchMs) s_mods_notice.clear();
+
+        s_last_drop_ms = ms;
+
+        for (auto& m : dropped_mods(fs::path(std::u8string((const char8_t*)path.c_str())))) s_drop_queue.push_back(std::move(m));
+    }
+
+    if (host_press_busy()) return;
+
+    if (menu != MENU_MAIN && !at_mods)
+    {
+        s_drop_queue.clear();
+        s_drop_press.open = false;
+    }
+
+    // A press the menu was not taking yet (it had just appeared) goes again, up to kDropPressTries times.
+    if (s_drop_press.open)
+    {
+        const bool lost = host_press_lost() || s_drop_press.retry;
+
+        if (!lost) {
+            s_drop_press.open = false;
+        } else if (++s_drop_press.tries <= kDropPressTries) {
+            s_drop_press.retry = !host_press(rdram, s_drop_press.target, s_drop_press.prompt, s_drop_press.action, s_drop_press.text);
+
+            return;
+        } else {
+            fprintf(stderr, "[mods] drop: the menu did not take the press\n");
+
+            s_drop_press.open = false;
+            s_drop_queue.clear();
+
+            return;
+        }
+    }
+
+    // The main menu draws no description text, so a drop there reports on a page of its own.
+    if (s_drop_queue.empty() && menu == MENU_MAIN && !s_mods_notice.empty())
+    {
+        drop_press(rdram, page_id(kConfirmPage), mods_title(), "", std::exchange(s_mods_notice, {}));
+
+        return;
+    }
+
+    if (s_drop_queue.empty() || (menu != MENU_MAIN && !mods_on_screen(rdram))) return;
+
+    ModFile m = std::move(s_drop_queue.front());
+
+    s_drop_queue.erase(s_drop_queue.begin());
+    install_dropped(rdram, std::move(m));
+}
+
+void apply_pending_mods()
+{
+
+    std::error_code ec;
+    const fs::path pending = pending_dir();
+
+    if (!fs::is_directory(pending, ec)) return;
+
+    const fs::path dir = recomp::mods::get_mods_directory();
+    const std::vector<std::pair<fs::path, ModFile>> installed = folder_mods(dir);
+
+    fs::create_directories(dir, ec);
+
+    for (const auto& [path, m] : folder_mods(pending))
+    {
+        fs::path to = dir / path.filename();
+        const auto owner = std::find_if(installed.begin(), installed.end(), [&to](const auto& i) { return i.first == to; });
+
+        // Another mod's file has that name.
+        if (owner != installed.end() && owner->second.id != m.id) to = dir / (m.id + kModExt);
+
+        // rename replaces a file already at to; the old copy goes only once the new one is in.
+        fs::rename(path, to, ec);
+
+        fprintf(stderr, "[mods] installed %s %s as %s%s\n", m.id.c_str(), m.version.to_string().c_str(), to.filename().string().c_str(), ec ? " (failed)" : "");
+
+        if (ec) continue;
+
+        for (const auto& [old, im] : installed)
+        {
+            if (im.id == m.id && old != to) fs::remove(old, ec);
+        }
+    }
+
+    fs::remove(pending, ec);
+}
 } // namespace rs64::menucfg
+
+extern "C" void rs64_mods_dropped(const char* path)
+{
+
+    std::lock_guard lock(rs64::menucfg::s_dropped_mutex);
+
+    rs64::menucfg::s_dropped.emplace_back(path, SDL_GetTicks());
+}

@@ -131,7 +131,8 @@ add_executable(menu_layout_test EXCLUDE_FROM_ALL
     ${RS64_ROOT}/tests/menu_layout_test.cpp
 )
 set_target_properties(menu_layout_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_include_directories(menu_layout_test PRIVATE ${RS64_ROOT}/src)
+target_include_directories(menu_layout_test PRIVATE ${RS64_ROOT}/src ${RS64_ROOT}/lib/rt64/src/contrib)
+target_compile_definitions(menu_layout_test PRIVATE RS64_ROOT="${RS64_ROOT}")
 
 # Standalone unit test for the MODS page's list (window, carry, restart notice, row text).
 add_executable(mods_page_test EXCLUDE_FROM_ALL
@@ -139,6 +140,13 @@ add_executable(mods_page_test EXCLUDE_FROM_ALL
 )
 set_target_properties(mods_page_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_include_directories(mods_page_test PRIVATE ${RS64_ROOT}/src)
+
+# Standalone unit test for finding texture packs in a folder and choosing one.
+add_executable(texture_packs_test EXCLUDE_FROM_ALL
+    ${RS64_ROOT}/tests/texture_packs_test.cpp
+)
+set_target_properties(texture_packs_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_include_directories(texture_packs_test PRIVATE ${RS64_ROOT}/src)
 
 # Standalone unit test for runtime terrain edits (copy-on-write tiles, the moved table).
 add_executable(terrain_edit_test EXCLUDE_FROM_ALL
@@ -251,6 +259,20 @@ add_executable(audio_ring_test EXCLUDE_FROM_ALL
 set_target_properties(audio_ring_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_include_directories(audio_ring_test PRIVATE ${RS64_ROOT}/src)
 
+# Standalone unit test for the 4.0 surround rear pairing and frame building.
+add_executable(surround_test EXCLUDE_FROM_ALL
+    ${RS64_ROOT}/tests/surround_test.cpp
+)
+set_target_properties(surround_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_include_directories(surround_test PRIVATE ${RS64_ROOT}/src)
+
+# Standalone unit test for the SOUND TEST cutscene clock (pause, loop, 5:00 end).
+add_executable(sound_test_test EXCLUDE_FROM_ALL
+    ${RS64_ROOT}/tests/sound_test_test.cpp
+)
+set_target_properties(sound_test_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_include_directories(sound_test_test PRIVATE ${RS64_ROOT}/src)
+
 # Standalone unit test for the recompiled code's float-to-int truncations.
 add_executable(recomp_fp_convert_test EXCLUDE_FROM_ALL
     ${RS64_ROOT}/tests/recomp_fp_convert_test.cpp
@@ -266,13 +288,17 @@ add_executable(static_native_libs_test EXCLUDE_FROM_ALL
 set_target_properties(static_native_libs_test PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
 target_include_directories(static_native_libs_test PRIVATE ${RS64_ROOT}/tests ${RS64_ROOT}/lib/N64ModernRuntime/librecomp/include ${RS64_ROOT}/lib/N64ModernRuntime/N64Recomp/include)
 
+# Shipped .nrm mods don't RECOMP_PATCH a function rogue_squadron.toml patches.
+add_executable(mod_patch_conflict_test EXCLUDE_FROM_ALL ${RS64_ROOT}/tests/mod_patch_conflict_test.cpp)
+set_target_properties(mod_patch_conflict_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+
 # AGENTS.md style rules for src/, against tools/style/baseline.txt.
 add_executable(style_check EXCLUDE_FROM_ALL
     ${RS64_ROOT}/tests/style_check.cpp
 )
 set_target_properties(style_check PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 
-set(RS64_BASE_TESTS play_link_test lockstep_core_test nav_target_test host_api_test achievements_block_test banner_test launcher_events_test recomp_launcher_test cable_alias_test camera_shots_test mod_levels_test mod_ships_test level_rules_test level_environment_test crosshair_match_test hud_placement_test game_rate_test rs64_lights_test hdr_curve_test bc_unpack_test webgpu_as_test rs64_vr_test menu_layout_test mods_page_test lang_test terrain_edit_test terrain_paint_test mcp_framing_test spirv_web_passes_test recomp_fp_convert_test audio_ring_test static_native_libs_test)
+set(RS64_BASE_TESTS play_link_test lockstep_core_test nav_target_test host_api_test achievements_block_test banner_test launcher_events_test recomp_launcher_test cable_alias_test camera_shots_test mod_levels_test mod_ships_test level_rules_test level_environment_test crosshair_match_test hud_placement_test game_rate_test rs64_lights_test hdr_curve_test bc_unpack_test webgpu_as_test rs64_vr_test menu_layout_test mods_page_test texture_packs_test lang_test terrain_edit_test terrain_paint_test mcp_framing_test spirv_web_passes_test recomp_fp_convert_test audio_ring_test surround_test sound_test_test static_native_libs_test)
 set(RS64_TESTS ${RS64_BASE_TESTS} ra_core_test mp_core_test net_core_test net_link_test relay_core_test relay_client_test)
 
 if (MSVC)
@@ -289,6 +315,7 @@ endforeach()
 
 add_custom_target(rs64_unit_tests
     ${RS64_TEST_COMMANDS}
+    COMMAND $<TARGET_FILE:mod_patch_conflict_test> ${RS64_ROOT}
     COMMAND $<TARGET_FILE:style_check> ${RS64_ROOT}
-    DEPENDS ${RS64_TESTS} style_check
+    DEPENDS ${RS64_TESTS} mod_patch_conflict_test style_check
     COMMENT "Running the unit tests")

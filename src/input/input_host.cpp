@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -111,6 +112,7 @@ static void poll_vr_state()
     // A new VR press makes VR the device the Controls screen edits.
     if (ok && (pad.held & ~g_vr_buttons.load())) {
         s_last_device.store(rs64::input::Device::Vr);
+        g_cursor_hidden.store(true);
     }
 
     g_vr_ok.store(ok);
@@ -386,6 +388,8 @@ std::atomic<bool>     g_show_controls{false};
 std::atomic<bool>     g_show_fps{false};
 std::atomic<bool>     g_mouse_capture{false};
 std::atomic<bool>     g_window_focused{false};
+std::atomic<bool>     g_cursor_hidden{false};
+std::atomic<uint32_t> g_capture_end_ms{0};
 std::atomic<bool>     g_vr_mouse_look{false};
 static std::atomic<float> g_vr_look_x{0.0f};
 static std::atomic<float> g_vr_look_y{0.0f};
@@ -399,6 +403,10 @@ void take_vr_mouse_look(float* dx, float* dy)
 static float                 g_mouse_ax = 0.0f;   // accumulated relative motion this frame
 static float                 g_mouse_ay = 0.0f;
 static uint32_t              g_mouse_btn = 0;
+
+// Mouse wheel notches from the SDL thread (up positive), for the bindings and for a rebind capture.
+static std::atomic<int> g_bind_wheel{0};
+static std::atomic<int> g_cap_wheel{0};
 
 // AT-ST head aim from the mouse, as a held stick position (-1..1); about 200 px across the full range at the default sensitivity.
 constexpr float kAtStHeadPerPixel = 0.1f;
@@ -653,6 +661,147 @@ static void close_gamepad(SDL_JoystickID id) {
 
         return;
     }
+}
+
+// Held by the joystick thread while SDL updates controllers. The game's input poll and read wait for it only briefly, so a device scan never stalls a frame.
+static std::timed_mutex g_sdl_joy_mtx;
+static constexpr std::chrono::milliseconds kJoyWait{2};
+
+void start_joystick_thread()
+{
+
+    std::thread([] {
+
+        for (;;) {
+            g_sdl_joy_mtx.lock();
+            SDL_JoystickUpdate();
+            g_sdl_joy_mtx.unlock();
+            SDL_Delay(1);
+        }
+    }).detach();
+}
+
+static std::string pad_guid(SDL_GameController* pad)
+{
+
+    char guid[64] = {};
+
+    SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(pad)), guid, sizeof(guid));
+
+    return guid;
+}
+
+// A pad's INPUT DEVICE id: its GUID and its place among connected pads with that GUID. Caller holds g_bindings_mtx.
+static std::string pad_device_id(SDL_GameController* pad)
+{
+
+    const std::string guid = pad_guid(pad);
+    int ordinal = 0;
+
+    for (SDL_GameController* p : g_pads)
+    {
+        if (p == pad) break;
+
+        if (pad_guid(p) == guid) ++ordinal;
+    }
+
+    return "pad:" + guid + ":" + std::to_string(ordinal);
+}
+
+std::vector<DeviceChoice> device_choices(const std::string& saved_id, const std::string& saved_name)
+{
+
+    std::vector<DeviceChoice> out = { { "", "AUTO" }, { rs64::input::kDeviceKeyboard, "KEYBOARD AND MOUSE" } };
+    std::lock_guard<std::mutex> lk(g_bindings_mtx);
+
+    for (SDL_GameController* p : g_pads)
+    {
+        const char* name = SDL_GameControllerName(p);
+
+        out.push_back({ pad_device_id(p), rs64::input::menu_device_name(name ? name : "GAMEPAD") });
+    }
+
+    if (!g_open_joys.empty() || saved_id == rs64::input::kDeviceSticks) {
+        out.push_back({ rs64::input::kDeviceSticks, "FLIGHT STICKS" });
+    }
+
+    const bool listed = std::any_of(out.begin(), out.end(), [&](const DeviceChoice& c) { return c.id == saved_id; });
+
+    if (!listed) {
+        out.push_back({ saved_id, rs64::input::menu_device_name(saved_name.empty() ? "GAMEPAD" : saved_name) });
+    }
+
+    return out;
+}
+
+// --input-device: this run's INPUT DEVICE ("auto" lets every device fly). It is never saved, and picking a device in Controls ends it. Guarded by g_bindings_mtx.
+// Read on first use, as the command line sets the variable after static initialization.
+static std::optional<std::string>& cli_device()
+{
+
+    static std::optional<std::string> s = [] {
+
+        const char* v = recomp::dbg::env_str("ROGUESQ_INPUT_DEVICE");
+
+        if (!v || !*v) return std::optional<std::string>();
+
+        return std::optional<std::string>(std::strcmp(v, "auto") ? v : "");
+    }();
+
+    return s;
+}
+
+// Caller holds g_bindings_mtx.
+static const std::string& input_device_locked()
+{
+    return cli_device() ? *cli_device() : g_bindings.input_device;
+}
+
+DeviceChoice active_input_device()
+{
+
+    std::lock_guard<std::mutex> lk(g_bindings_mtx);
+
+    return { input_device_locked(), cli_device() ? std::string() : g_bindings.input_device_name };
+}
+
+void end_cli_input_device()
+{
+
+    std::lock_guard<std::mutex> lk(g_bindings_mtx);
+
+    cli_device().reset();
+}
+
+// Whether the INPUT DEVICE `id` is connected. Caller holds g_bindings_mtx.
+static bool input_device_connected_locked(const std::string& id)
+{
+
+    if (id.empty() || id == rs64::input::kDeviceKeyboard) return true;
+
+    if (id == rs64::input::kDeviceSticks) return !g_open_joys.empty();
+
+    return std::any_of(g_pads.begin(), g_pads.end(), [&](SDL_GameController* p) { return pad_device_id(p) == id; });
+}
+
+// Flying with a chosen INPUT DEVICE: only it reaches the bindings, and a chosen pad also gets the rumble and lightbar. False when it is unplugged.
+// Caller holds g_bindings_mtx.
+static bool apply_input_device(rs64::input::RawState& st)
+{
+
+    const std::string& id = input_device_locked();
+
+    if (id.empty()) return true;
+
+    SDL_GameController* pad = nullptr;
+
+    for (SDL_GameController* p : g_pads) {
+        if (pad_device_id(p) == id) pad = p;
+    }
+
+    if (pad) controller = pad;
+
+    return rs64::input::lock_device(st, id, pad);
 }
 
 static bool gamepad_has_input(SDL_GameController* pad)
@@ -1129,6 +1278,19 @@ void poll_input()
             if (SDL_IsGameController(i)) open_gamepad(i);
             else open_raw_joystick(i);
         }
+
+        // A saved INPUT DEVICE that is not connected at startup goes back to AUTO.
+        std::lock_guard<std::mutex> lk(g_bindings_mtx);
+
+        if (!cli_device() && !input_device_connected_locked(g_bindings.input_device))
+        {
+            fprintf(stderr, "[input] input device \"%s\" not connected, using AUTO\n", g_bindings.input_device_name.c_str());
+            fflush(stderr);
+
+            g_bindings.input_device.clear();
+            g_bindings.input_device_name.clear();
+            rs64::input::save_bindings(g_bindings, rs64::input::default_config_path());
+        }
     }
 
     // Any physical input hides the touch overlay until the next touch.
@@ -1145,7 +1307,25 @@ void poll_input()
         s_rates_known = true;
     }
 
+    // While SDL scans for controllers, events wait for the next poll.
+    std::unique_lock<std::timed_mutex> joy_lk(g_sdl_joy_mtx, kJoyWait);
+
+    if (!joy_lk.owns_lock()) return;
+
     SDL_Event e;
+
+    // A poll slower than a frame stalls the game, so it is logged with the share spent opening and closing devices.
+    const auto ms_since = [](uint64_t t) { return (double)(SDL_GetPerformanceCounter() - t) * 1000.0 / (double)SDL_GetPerformanceFrequency(); };
+    const uint64_t poll_start = SDL_GetPerformanceCounter();
+    double device_ms = 0.0;
+
+    const auto timed = [&](const auto& fn) {
+
+        const uint64_t t = SDL_GetPerformanceCounter();
+
+        fn();
+        device_ms += ms_since(t);
+    };
 
     // poll_input runs on the SI thread, and Cocoa throws when events are pumped off the main thread, so macOS takes what update_gfx pumped.
 #if defined(__APPLE__)
@@ -1172,11 +1352,28 @@ void poll_input()
         case SDL_MOUSEBUTTONUP:
             if (e.type == SDL_MOUSEBUTTONDOWN) s_last_device.store(rs64::input::Device::Keyboard);
 
+            // Ending steering capture warps the cursor back, which is not the player moving the mouse.
+            if (e.type != SDL_MOUSEMOTION || (!g_mouse_capture.load() && SDL_GetTicks() - g_capture_end_ms.load() > 250)) {
+                g_cursor_hidden.store(false);
+            }
+
             menu_mouse_event(e);
             break;
         case SDL_MOUSEWHEEL:
             rs64_controls_wheel(e.wheel.y);
             menu_wheel_x(e.wheel.x);
+
+            if (e.wheel.which != SDL_TOUCH_MOUSEID && !g_touch.config().enabled)
+            {
+                g_bind_wheel.fetch_add(e.wheel.y);
+                g_cap_wheel.fetch_add(e.wheel.y);
+            }
+
+            break;
+        case SDL_DROPFILE:
+            if (!rs64_texture_pack_dropped(e.drop.file)) rs64_mods_dropped(e.drop.file);
+
+            SDL_free(e.drop.file);
             break;
         case SDL_SENSORUPDATE:
             if (g_gyro_sensor && e.sensor.which == SDL_SensorGetInstanceID(g_gyro_sensor))
@@ -1328,15 +1525,21 @@ void poll_input()
             if (e.type == SDL_CONTROLLERBUTTONDOWN) s_last_device.store(rs64::input::Device::Gamepad);
             else if (!SDL_GameControllerFromInstanceID(e.jbutton.which)) s_last_device.store(rs64::input::Device::Joystick);
 
+            g_cursor_hidden.store(true);
             break;
         case SDL_JOYHATMOTION:
-            if (e.jhat.value && !SDL_GameControllerFromInstanceID(e.jhat.which)) s_last_device.store(rs64::input::Device::Joystick);
+            if (e.jhat.value && !SDL_GameControllerFromInstanceID(e.jhat.which))
+            {
+                s_last_device.store(rs64::input::Device::Joystick);
+                g_cursor_hidden.store(true);
+            }
 
             break;
         case SDL_CONTROLLERAXISMOTION:
             if (std::abs(e.caxis.value) > 16000) {
                 note_physical_input();
                 s_last_device.store(rs64::input::Device::Gamepad);
+                g_cursor_hidden.store(true);
             }
             break;
         case SDL_QUIT:
@@ -1355,20 +1558,28 @@ void poll_input()
             // reclaims SDL/GPU/process resources. Matches the crash handlers' _Exit.
             _Exit(EXIT_SUCCESS);
         case SDL_CONTROLLERDEVICEADDED:
-            open_gamepad(e.cdevice.which);
+            timed([&] { open_gamepad(e.cdevice.which); });
             break;
         case SDL_CONTROLLERDEVICEREMOVED:
-            close_gamepad(e.cdevice.which);
+            timed([&] { close_gamepad(e.cdevice.which); });
             break;
         case SDL_JOYDEVICEADDED:
-            open_raw_joystick(e.jdevice.which);
+            timed([&] { open_raw_joystick(e.jdevice.which); });
             break;
         case SDL_JOYDEVICEREMOVED:
-            close_raw_joystick(e.jdevice.which);
+            timed([&] { close_raw_joystick(e.jdevice.which); });
             break;
         default:
             break;
         }
+    }
+
+    const double poll_ms = ms_since(poll_start);
+
+    if (poll_ms > 50.0)
+    {
+        fprintf(stderr, "[input] event poll took %.1f ms (opening and closing devices %.1f ms)\n", poll_ms, device_ms);
+        fflush(stderr);
     }
 
     select_active_gamepad();
@@ -1510,6 +1721,89 @@ static void flight_invert(float* x, float* y)
     if (g_bindings.flight_invert_y) *y = -*y;
 }
 
+// When VIEW IN / VIEW OUT last pressed a view button (SDL ticks, 0 = never), for the snap in rs64_view_snap.
+constexpr uint32_t kViewHoldMs = 100u;
+static std::atomic<uint32_t> g_view_press_ms{0};
+
+// VIEW IN / VIEW OUT in flight (view_step -1 / +1): one view in (FAR, STANDARD, CLOSE, COCKPIT) or out per press, by holding the game's own view button.
+// A press during a switch's blend is dropped so a wheel flick moves one view. FARTHEST steps in to STANDARD, as no button reaches FAR directly.
+static uint16_t view_step_buttons(rs64::touch::Context ctx, int step)
+{
+
+    constexpr uint32_t kLayout = 0x8010BE18u;
+    constexpr uint32_t kPlayerView = 0x80137F84u;
+    constexpr uint32_t kSwitchView = 0x2u;
+    constexpr uint32_t kCockpit = 0x8u;
+    constexpr uint32_t kFar = 3u;
+    constexpr uint32_t kHoldMs = kViewHoldMs;
+    constexpr uint32_t kRestMs = 350u;
+    static uint16_t s_mask = 0;
+    static uint32_t s_pressed_ms = 0;
+    static int s_prev_step = 0;
+
+    const bool pressed = step != 0 && step != s_prev_step;
+    const uint32_t now = SDL_GetTicks();
+    const uint8_t* rd = (const uint8_t*)g_recomp_rdram_for_wp_raw;
+
+    s_prev_step = step;
+
+    if (ctx != rs64::touch::Context::Flight || !rd || rs64_vr_active() || rs64::host::flag("atst_active"))
+    {
+        s_mask = 0;
+
+        return 0;
+    }
+
+    if (s_mask && now - s_pressed_ms < kHoldMs) return s_mask;
+
+    s_mask = 0;
+
+    if (!pressed || now - s_pressed_ms < kRestMs) return 0;
+
+    const uint32_t view = rs64::mips::rw(rd, rs64::ls::relocated(kPlayerView));
+    uint32_t button = 0;
+
+    if (step > 0 && view < kFar) {
+        button = kSwitchView;
+    } else if (step < 0 && view > 0 && view <= 4u) {
+        button = kCockpit + (std::min(view, kFar) - 1u) * 2u;
+    }
+
+    if (!button) return 0;
+
+    s_mask = rs64::mips::rh(rd, kLayout + button);
+    s_pressed_ms = now;
+    g_view_press_ms.store(now);
+
+    return s_mask;
+}
+
+// End of the view-switch handler (0x80050A98): a blend the handler just started (mode 4, elapsed 0) from a VIEW IN / VIEW OUT press is finished at once, so the camera snaps.
+// Elapsed (+0xC4) over blend time (+0xC8) is the blend's progress, clamped at the end by the camera update. Replays never set the press, so they blend as recorded.
+extern "C" void rs64_view_snap(uint8_t* rdram)
+{
+
+    constexpr uint32_t kTransition = 0x80138930u;
+    constexpr uint16_t kBlendMode = 4;
+
+    const uint32_t pressed = g_view_press_ms.load();
+
+    if (!pressed || SDL_GetTicks() - pressed > kViewHoldMs * 2)
+    {
+        return;
+    }
+
+    const uint32_t node = rs64::ls::relocated(kTransition);
+
+    if (rs64::mips::rh(rdram, node + 2) != kBlendMode || rs64::mips::rw(rdram, node + 0xC4) != 0)
+    {
+        return;
+    }
+
+    rs64::mips::ww(rdram, node + 0xC4, rs64::mips::rw(rdram, node + 0xC8));
+    g_view_press_ms.store(0);
+}
+
 static bool get_n64_input_live(int controller_num, uint16_t* buttons, float* x, float* y)
 {
 
@@ -1527,6 +1821,7 @@ static bool get_n64_input_live(int controller_num, uint16_t* buttons, float* x, 
     // While the controls window is open, suppress gameplay input so rebinding
     // or navigating the UI doesn't also drive the ship. Still report connected.
     if (g_show_controls.load()) {
+        g_bind_wheel.store(0);
         *buttons = 0;
         *x = 0.0f;
         *y = 0.0f;
@@ -1636,19 +1931,8 @@ static bool get_n64_input_live(int controller_num, uint16_t* buttons, float* x, 
     st.pad = controller;
     st.mouse_active = g_mouse_capture.load();
 
-    // No mouse input without focus, and the click that gave the window focus is held back until released.
-    static bool s_was_focused = false;
-    static uint32_t s_swallow = 0;
-    const bool focused = g_window_focused.load();
-
-    if (focused && !s_was_focused) {
-        s_swallow = g_mouse_btn;
-    }
-
-    s_was_focused = focused;
-    s_swallow &= g_mouse_btn;
-
-    const uint32_t mouse_btn = focused ? (g_mouse_btn & ~s_swallow) : 0;
+    static rs64::input::FocusClickFilter s_focus_click;
+    const uint32_t mouse_btn = rs64::input::filter_focus_click(s_focus_click, g_window_focused.load(), g_mouse_btn, SDL_GetTicks());
 
     // Fire buttons only while steering; middle (Start) works in menus too.
     st.mouse_buttons = st.mouse_active ? mouse_btn : (mouse_btn & SDL_BUTTON_MMASK);
@@ -1658,6 +1942,7 @@ static bool get_n64_input_live(int controller_num, uint16_t* buttons, float* x, 
 
     uint16_t btn = 0;
     bool active;
+    const rs64::touch::Context menu_ctx = touch_context();
     std::unique_lock<std::mutex> bind_lk(g_bindings_mtx);
 
     // AT-ST (CHICKEN): the walker reads stick position, which a rate-style mouse can't hold, so the mouse aims the head instead (rs64_atst_head).
@@ -1721,20 +2006,66 @@ static bool get_n64_input_live(int controller_num, uint16_t* buttons, float* x, 
     s_sm_dy += (raw_dy - s_sm_dy) * alpha;
     st.mouse_dx = s_sm_dx;
     st.mouse_dy = s_sm_dy;
+    st.mouse_wheel = g_bind_wheel.exchange(0);
     st.joys = g_joy_by_dev.data();
     st.joys_len = (int)g_joy_by_dev.size();
     fill_vr_state(st);
 
     if (input_claim().on) apply_input_claim(st);
 
+    // The chosen INPUT DEVICE flies alone; menus and cutscenes take every device.
+    rs64::input::RawState locked = st;
+    const bool device_present = apply_input_device(locked);
+
+    // Only a device seen connected since it was chosen counts as unplugged.
+    static std::string s_seen_id;
+    static bool s_seen = false;
+
+    if (s_seen_id != input_device_locked())
+    {
+        s_seen_id = input_device_locked();
+        s_seen = false;
+    }
+
+    s_seen = s_seen || device_present;
+
+    const bool device_lost = s_seen && !device_present;
+    const std::string device_name = cli_device() ? *cli_device() : g_bindings.input_device_name;
+
+    if (menu_ctx == rs64::touch::Context::Flight) {
+        st = locked;
+    }
+
     active = rs64::input::resolve(g_bindings, st, &btn, x, y);
     g_throttle.store(rs64::input::throttle_position(g_bindings, st));
+
+    const int view_step = rs64::input::view_step(g_bindings, st);
+
     bind_lk.unlock();
 
-    // Rebinding flight actions never takes away menu confirm/back/navigation.
-    const rs64::touch::Context menu_ctx = touch_context();
+    // The chosen device unplugged: pause while flying, and say so until it is back.
+    static uint32_t s_device_pause_ms = 0;
 
+    if (device_lost)
+    {
+        rs64::app::notify("inputdevice", "Reconnect " + device_name + ", or pick another device in Controls", 1.0f);
+
+        if (menu_ctx == rs64::touch::Context::Flight && SDL_GetTicks() - s_device_pause_ms > 1000)
+        {
+            s_device_pause_ms = SDL_GetTicks();
+
+            fprintf(stderr, "[input] input device \"%s\" unplugged, pausing\n", device_name.c_str());
+            fflush(stderr);
+
+            std::lock_guard<std::mutex> lk(g_touch_mtx);
+            g_touch.inject(rs64::touch::START, 0.0f, 0.0f, 3);
+        }
+    }
+
+    // Rebinding flight actions never takes away menu confirm/back/navigation.
     if (mouse_menu_context(menu_ctx)) btn = rs64::input::menu_buttons(btn, rs64::input::menu_fixed_mask(st, menu_ctx == rs64::touch::Context::PauseMenu));
+
+    btn |= view_step_buttons(menu_ctx, view_step);
 
     // The layout's THRUST (+0x18) and BRAKES1 (+0x12) masks (D_8010BE18) walk forward / back; BRAKES1 is dropped since the walker would stop to aim the head with the stick.
     if (atst && g_recomp_rdram_for_wp_raw)
@@ -1854,7 +2185,24 @@ uint16_t n64_buttons()
 bool get_n64_input(int controller_num, uint16_t* buttons, float* x, float* y)
 {
 
-    const bool ok = get_n64_input_live(controller_num, buttons, x, y);
+    // While SDL scans for controllers, the game gets the port's last read.
+    struct Read { bool ok = false; uint16_t buttons = 0; float x = 0.0f; float y = 0.0f; };
+    constexpr int kPorts = 4;
+    static Read s_last[kPorts];
+    Read& last = s_last[std::clamp(controller_num, 0, kPorts - 1)];
+    std::unique_lock<std::timed_mutex> joy_lk(g_sdl_joy_mtx, kJoyWait);
+
+    if (joy_lk.owns_lock())
+    {
+        last.ok = get_n64_input_live(controller_num, &last.buttons, &last.x, &last.y);
+        joy_lk.unlock();
+    }
+
+    *buttons = last.buttons;
+    *x = last.x;
+    *y = last.y;
+
+    const bool ok = last.ok;
 
     if (controller_num == 0) {
         rs64::host::run_input_filters(0, buttons, x, y);
@@ -1973,6 +2321,7 @@ void capture_begin(const rs64::input::CaptureFilter& f)
     s_cap.pad = pad_buttons_now();
     s_cap.mouse = SDL_GetMouseState(nullptr, nullptr);
     s_cap.touch = g_touch_buttons.load();
+    g_cap_wheel.store(0);
 
     for (int a = 0; controller && a < SDL_CONTROLLER_AXIS_MAX; ++a) s_cap.pad_axes[a] = SDL_GameControllerGetAxis(controller, (SDL_GameControllerAxis)a) / 32767.0f;
 
@@ -2075,6 +2424,10 @@ int capture_poll(rs64::input::Source* out)
     }
 
     s_cap.mouse = mb;
+
+    const int wheel = g_cap_wheel.exchange(0);
+
+    if (wheel) offer({ ri::SourceKind::MouseWheel, 0, (int8_t)(wheel > 0 ? 1 : -1) });
 
     for (int b = 0; b < ri::VrButtonCount; ++b)
     {

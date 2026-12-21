@@ -17,7 +17,15 @@
 
 # Rogue Squadron 64 Recompiled
 
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue" alt="License: GPLv3"></a>
+<a href="https://github.com/MikeSemicolonD/RogueSquadron64Recomp/releases/latest"><img src="https://img.shields.io/github/v/release/MikeSemicolonD/RogueSquadron64Recomp?label=Release&logo=github&color=green" alt="Latest release"></a>
+<a href="https://github.com/MikeSemicolonD/RogueSquadron64Recomp/releases"><img src="https://img.shields.io/github/downloads/MikeSemicolonD/RogueSquadron64Recomp/total?label=Downloads&color=red" alt="Downloads"></a>
+
+<img src="https://img.shields.io/badge/Platform-Windows%2010%2B%20x64%2Fx86%20%7C%20Linux%20x86__64%2Fx86%2FARM64%2Farmhf%20%7C%20Steam%20Deck%20%7C%20macOS%2011%2B%20Apple%20Silicon%2FIntel%20%7C%20Android%209%2B%20ARM64%20%20-orange" alt="Platform: Windows 10 or newer x64 and x86, Linux x86_64, x86, ARM64 and armhf, Steam Deck, macOS 11 or newer on Apple Silicon and Intel, Android 9 or newer ARM64">
+
 </div>
+
+</br>
 
 A static recompilation of **Star Wars: Rogue Squadron** (USA v1.0) for the N64 built with [N64Recomp](https://github.com/N64Recomp/N64Recomp) and [N64ModernRuntime](https://github.com/N64Recomp/N64ModernRuntime), rendering through a forked [RT64](https://github.com/MikeSemicolonD/rt64) that understands Factor 5's custom display-list format.
 
@@ -90,7 +98,7 @@ A static recompilation of **Star Wars: Rogue Squadron** (USA v1.0) for the N64 b
 - **Widescreen:** extends the screen (and camera FOV) beyond the old 4:3 aspect ratio.
 - **Longer draw distance:** see much farther away by up to 8x the original, set with the DRAW DISTANCE slider in Display Settings. [Has some caveats](#draw-distance-caveats).
 - **Frame Interpolation:** smooths the game's native ~30 fps to match your monitor's refresh rate.
-- **Support for Texture packs:** RT64 texture-replacement packs load at startup ([how to use or make one](docs/guides/modding.md#texture-packs)).
+- **Support for Texture packs:** pick an RT64 texture-replacement pack in Game Settings or drag one onto the window ([how to use or make one](docs/guides/modding.md#texture-packs)).
 - **Ray Tracing Support:** reflections, shadows, dynamic lights from lasers and explosions, and light shafts through fog. [Has some caveats](#ray-tracing-caveats).
 - **60+ FPS:** run the game beyond the original's *near* 30 FPS limitations and use Vulkan to take it even higher.
 - **VR Support:** completely immerse yourself in the game, viewing it like never before using OpenXR.
@@ -134,19 +142,29 @@ A static recompilation of **Star Wars: Rogue Squadron** (USA v1.0) for the N64 b
 - **Mod support:** turn mods on and off in the **Mods** panel of the **F6** window OR the game's built-in Mod menu. (some might require resetting the game)
   - Developers can use [mods/platforms.json](mods/platforms.json) to automatically include mods in builds based on platform.
   - See [docs/guides/modding.md for modding info](docs/guides/modding.md).
-- **Included mods:**
+- **Included mods:** on by default unless marked off.
   - **Display Settings:** 'Display Settings' UI in the main menu under 'Options' -> 'Game Settings' and in the pause menu. Also contains the Ray Tracing and Fullscreen toggle.
   - **Controls Menu:** new Controls UI allowing the adjustment of sensitivity, acceleration, deadzone, rumble and Input Bindings. *All while using in-game UI.*
   - **Multiplayer:** online co-op (see above).
   - **Larger Object Pool:** doubles the number of ships, lasers, and explosions the game can track at once, so busy missions stop resetting pooled objects.
   - **Long Tow Cable:** the snowspeeder's tow cable is long enough to wrap an AT-AT several times.
   - **Quit Prompt:** a prompt in the main menu asking if you want to quit.
+  - **Extra Menu:** an EXTRA page in Game Settings with SKIP INTRO and SKIP ANY CUTSCENE.
+  - **Sound Test:** SOUND TEST in Sound Settings. A TIE fighter circles a still camera for 5 minutes, to check mono, stereo or surround. START or B leaves, as in any cutscene.
+  - **Gyro Steering Toggle:** the GYRO STEERING switch in Flight Settings.
+  - **AT-ST Crosshair:** the AT-ST on the bonus level aims with the ships' crosshair rings.
+  - **Japanese:** the game's text in Japanese, from a Japanese cartridge.
   - **RetroAchievements:** earn the game's [RetroAchievements](https://retroachievements.org) set in softcore, with an ACHIEVEMENTS page on the main menu to sign in and see the list. Cheat, level and ship mods stop achievements counting while they are on ([which mods count](docs/guides/modding.md#mods-and-achievements)).
     - **Recomp Achievements** are separate and built into the game, no mod needed: started from [RecompLauncher](https://recompstore.com), the game sends the same achievements and its speedrun times to the launcher, which shows and keeps them.
   - **Discord Rich Presence:** shows the mission and craft you are flying on your Discord profile while Discord is running.
   - **Invincibility:** your craft takes no damage. (Off by default)
   - **Always Gold Medals:** every completed mission earns a gold medal. (Off by default)
   - **Any Craft, Any Mission:** fly any ship on any level. (Off by default)
+  - **Infinite Secondary:** secondary weapons never run out. (Off by default)
+  - **Extended Laser Range:** laser bolts fly twice as far. (Off by default)
+  - **Laser Power:** set how much damage your lasers deal, up to 50 times the usual. (Off by default)
+  - **Free Abort:** aborting a mission no longer costs a life. (Off by default)
+  - **Steam Relay:** co-op over Steam, desktop only (see above). (Off by default)
 
 ## Running
 
@@ -177,6 +195,8 @@ Actions are for the game's default **Luke** controller setting. The other contro
 | Switch view | <kbd>N</kbd> | — | L | Back | Button 8 | L1 |
 | Look around | <kbd>Q</kbd> | — | C-Up | Left shoulder | Hat | — |
 | Drop camera | <kbd>Z</kbd> | — | D-Pad Left | D-Pad Left | — | — |
+| View in (closer) | — | Wheel down | — | — | — | — |
+| View out (farther) | — | Wheel up | — | — | — | — |
 | Confirm (Menu) | <kbd>Enter</kbd> / <kbd>Space</kbd> | — | A | A | Button 3 | A |
 | Back | <kbd>Backspace</kbd> | — | B | B | Button 1 | B |
 | Pause | <kbd>Esc</kbd> | — | Start | Start | — | Menu |
@@ -238,6 +258,7 @@ Actions are for the game's default **Luke** controller setting. The other contro
 Rebind in-game under **Options > Controller Settings** (the **Controls Menu** mod, on by default), which lists the actions for the keyboard, gamepad, joystick or VR controller you open it with:
 
 - Every action takes two bindings. Press left or right to pick a column; the selected one is shown in braces.
+- Icons beside each action show its original control: the N64 controller's for a gamepad or VR controller, the 1999 PC version's keys and mouse for a keyboard or joystick.
 - **Combos:** hold one input and press another while rebinding to bind the pair, shown as `A - B`. While both are held, the combo replaces the second input's own binding.
 - **Delete**, **Backspace** or holding **A** for 2 seconds clears a binding.
 
@@ -273,6 +294,8 @@ Bindings are saved to `roguesq_input.json` next to the executable.
 
 - Stray/odd shadows in places mostly due to terrain or its edge geometry
 
+- Not every object and laser can be lit at once because ray tracing has a light limit. Each kind of light (engine exhausts, explosions, lasers and so on) gets its own reserved share of slots, so a busy battle can't empty lights from the other categories of light. Within each kind the nearest lights come first.
+
 - Shadows popping in and out because of geometry being culled when outside the camera's frustum. (Culling viewports have been increased/offset to alleviate this.)
 
 - Reflections might not look completely accurate because of the nature of Screen Space Reflections
@@ -290,9 +313,9 @@ Bindings are saved to `roguesq_input.json` next to the executable.
 
 - There will be situations where Ties or Bombers appear to be stationary or might even move a little before being 'activated' once you get close enough to them. Since spawning of NPCs occurs based on player proximity, extending that distance could negatively affect gameplay so 'imposters'/'stand-ins' are used to display structures and NPCs at a distance in order to perserve gameplay.
 
-- With LEGACY TERRAIN on (Display Settings > ADVANCED), the draw distance is capped at `1.3x` for performance reasons.
+- With LEGACY TERRAIN on (Display Settings > ADVANCED), the draw distance is capped at `1.3x` for performance reasons. It'll enable by default for phones with 4 GB of RAM or less, whose GPUs can't keep up with the new (non-CPU) terrain renderer.
 
-- Draw distance will change on the fly relative to the intro/outro cutscene being played. Fog works in the same way. This is to maintain the original look/vision for the cutscenes. Mid-game cutscenes however will use the user's set draw distance.
+- Draw distance will change on the fly relative to the intro/outro cutscene being played. Fog works in the same way. This is to maintain the original look/vision for the cutscens. The same holds with mid-game cutscenes. (This can be disabled in the options menu)
 
 ### Game specific Issues
 
@@ -319,6 +342,8 @@ Bindings are saved to `roguesq_input.json` next to the executable.
 
 - Textures that are tiled or used in a gridlike form look smoother and lighter than the ones around them, almost like a faint shadow and/or they don't align perfectly. This is because of the textures themselves, not the recomp.
 
+- Aborting a mission costs a life, and lives only refill after a completed mission. The Free Abort mod turns this off.
+
 - The select craft text and description font changes when it fades in/out making the text look a little more aliased than the text that displays normally.
 
 - Button doesn't respond to input during the first few frames when it is highlighted.
@@ -339,7 +364,13 @@ Bindings are saved to `roguesq_input.json` next to the executable.
 
 ### Roadmap
 
-- RS64 Improvements/Fixes
+- RS64 Explorer Improvements/Fixes
+  - Support for making racing maps like Beggar's canyon level.
+  - Progress from Alpha to Beta after tooling/UI has settled
+
+- Misc. Recomp fixes for platform issues and edges cases
+
+- Multiplayer fixes
 
 ## Building
 
@@ -500,7 +531,9 @@ adb install -r app\build\outputs\apk\release\RogueSquadron64Recomp-release.apk
   - **GYRO STEERING** (Requires [gyro-toggle](mods/gyro-toggle) mod) in Flight Settings turns on tilt steering to allow for fine mouse-like aiming.
   - Touch settings live in `roguesq_touch.json`.
 - **Mods:** the APK will build and include the mods listed under `android` in [mods/platforms.json](mods/platforms.json) installing them into the app's `mods/` folder.
-- **Debugging:** logs go to logcat under the tag `RS64` (the `Logcat (Android)` task filters it). Environment variables go one `NAME=VALUE` per line in `roguesq_env.txt` in the app's files folder.
+- **Debugging:** logs go to logcat under the tag `RS64` (the `Logcat (Android)` task filters it) and to `rs64.log` in the app's files folder. Game Settings > EXTRA > SAVE LOG copies it to Downloads/RS64. Environment variables go one `NAME=VALUE` per line in `roguesq_env.txt` in the app's files folder.
+
+- For debugging and fixing hardware issues, Samsung's [Remote Test Lab](https://developer.samsung.com/remote-test-lab) is instrumental for anything that requires a specific set of hardware that emulation itself can't provide.
 
 ### macOS
 
@@ -623,21 +656,37 @@ Here's a list of MCPs that could be useful for this project:
 
 [pj64](https://www.pj64-emu.com/nightly-builds) to pull memory dumps for checks and comparisons. (Development builds are recommended since they provide more ways to debug/validate *even though it performs slower*)
 
-## Contributors / Testers
+## Contributors
 
-- **[terminalcommand](https://github.com/terminalcommand)**: Assisted in improving the Linux build process, fixed missing tool calls in the CMakeLists, fixed Wayland crashes on Linux, added borderless fullscreen argument and fixed deadlocks and development tooling for MacOS 26.2.
-
-- **[gpeter12](https://github.com/gpeter12)**: Helped to test and verify that the recomp. works on Linux Mint 22.3 - Cinnamon 64-bit in addition to testing and verifying the 'setup.sh' to improve the build process for both developers & non-developers.
+- **[terminalcommand](https://github.com/terminalcommand)**: Assisted in improving the Linux build process, fixed missing tool calls in the CMakeLists, fixed Wayland crashes on Linux, added borderless fullscreen argument, fixed deadlocks and development tooling for MacOS 26.2 and fixed MacOS crash issues.
 
 - **[nandologia](https://github.com/nandologia)**: Tested and verified that the recomp works in Batocera, tested the multiplayer co-op component with Batocera and Mint together and provided fixes for segfaults and black screens.
 
-- **[AdrienMariez](https://github.com/AdrienMariez)**: Field tested RS64 Explorer Web Tool, finding issues, suggesting QOL features and helping to improve the workflow overall.
-
 - **[OmskInfo](https://github.com/OmskInfo)**: For testing and bringing in MacOS Big Sur support with additional graphics fixes.
+
+## Testers
+
+- **[gpeter12](https://github.com/gpeter12)**: Helped to test and verify that the recomp. works on Linux Mint 22.3 - Cinnamon 64-bit in addition to testing and verifying the 'setup.sh' to improve the build process for both developers & non-developers.
+
+- **[AdrienMariez](https://github.com/AdrienMariez)**: Field tested RS64 Explorer Web Tool, finding issues, suggesting QOL features and helping to improve the workflow overall.
 
 - **[straightxedge09](https://github.com/straightxedge09)**: For testing on MacOS and reporting issues related to mod loading.
 
 - **[guy0nAbuffal0](https://github.com/guy0nAbuffal0)**: For reporting and testing a fix for PowerVR that negatively affected Android users.
+
+- **[MichelN86](https://github.com/MichelN86)**: For reporting and testing fixes for RetroAchievements.
+
+- **[hosseakm](https://github.com/hosseakm)**: For reporting, and helping to debug and validate a fix for a startup issue experience by linux users.
+
+- **[Vinnems](https://github.com/Vinnems)**: For reporting anti-aliasing crash issues and a recomp issue in the Death Star Trench level, and sending the recording that reproduced it.
+
+- **[envyeleven22](https://github.com/envyeleven22)**: For reporting a crash issue related to HOTAS controller rebinding and validated a fix while also giving feedback to improve control rebinds screen.
+
+- **[Vladabdf](https://github.com/Vladabdf)**: For reporting the Any Craft, Any Mission mod failing to load and verifying the fix.
+
+- **[JoHElB](https://github.com/JoHElB)**: For reporting a black screen after skipping an attract demo and verifying the fix.
+
+- **[jimmkind](https://github.com/jimmkind)**: For reporting white models and text on Android phones with Mali GPUs and verifying the fix.
 
 ## Acknowledgements
 

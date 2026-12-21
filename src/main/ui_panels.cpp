@@ -415,6 +415,8 @@ static void draw_mods_ui() {
 
             if (ImGui::Checkbox("##enabled", &enabled)) {
                 recomp::mods::enable_mod(d.mod_id, enabled);
+
+                fprintf(stderr, "[mods] %s %s (panel)%s\n", d.mod_id.c_str(), enabled ? "on" : "off", d.runtime_toggleable ? "" : ", applies after a restart");
             }
 
             ImGui::SameLine();
@@ -874,6 +876,11 @@ void draw_dev_ui()
     draw_notices();
     rs64::banner::draw();
     draw_fps_counter();
+
+    // RT64's ImGui backend shows the OS cursor every frame unless ImGui asks for none.
+    if (g_window_focused.load() && g_cursor_hidden.load()) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    }
 
     s_imgui_keyboard.store(ImGui::GetIO().WantCaptureKeyboard);
 

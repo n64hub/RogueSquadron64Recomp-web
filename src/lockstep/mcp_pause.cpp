@@ -7,6 +7,7 @@
 #include "game/nav_sequencer.h"
 #include "host_api/host_api.h"
 #include "input/touch_menu.h"
+#include "main/main.h"
 #include "main/mcp_bridge.h"
 #include "main/ui_panels.h"
 #include "hle/rt64_rs64_mcp.h"
@@ -1042,7 +1043,26 @@ static nlohmann::json mcp_mods(const nlohmann::json& p)
                          { "runtime_toggleable", d.runtime_toggleable }, { "achievements_ok", rs64::ach::mod_counts(d.mod_id, recomp::mods::get_mod_filename(d.mod_id)) } });
     }
 
-    return { { "mods", list }, { "changed", changed } };
+    nlohmann::json failed = nlohmann::json::array();
+
+    for (const auto& e : recomp::mods::get_mod_open_errors())
+    {
+        failed.push_back({ { "file", e.mod_path.filename().string() }, { "why", recomp::mods::error_to_string(e.error) + (e.error_param.empty() ? "" : ": " + e.error_param) } });
+    }
+
+    return { { "mods", list }, { "failed", failed }, { "changed", changed } };
+}
+
+// {"path": "<file>"}: drops the file on the window, as the desktop does.
+static nlohmann::json mcp_drop_file(const nlohmann::json& p)
+{
+
+    SDL_Event ev{};
+
+    ev.type = SDL_DROPFILE;
+    ev.drop.file = SDL_strdup(p.value("path", "").c_str());
+
+    return { { "pushed", SDL_PushEvent(&ev) == 1 } };
 }
 
 // The level's medal thresholds (medal_info: per level bronze, silver, gold records of f32 minutes, then u16 kills, accuracy, friendlies, bonus) and the
@@ -1157,5 +1177,12 @@ extern "C" void rs64_mcp_register_pause_methods()
     rs64_mcp_register("vr_head", mcp_vr_head);
     rs64_mcp_register("medals", mcp_medals);
     rs64_mcp_register("mods", mcp_mods);
+    rs64_mcp_register("drop_file", mcp_drop_file);
     rs64_mcp_register("achievements", mcp_achievements);
+
+    rs64_mcp_register("quit", [](const nlohmann::json&) {
+        rs64_menu_request_quit();
+
+        return nlohmann::json{ { "quitting", true } };
+    });
 }

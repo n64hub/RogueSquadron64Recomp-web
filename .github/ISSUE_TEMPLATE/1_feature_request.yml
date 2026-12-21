@@ -11,7 +11,7 @@ body:
       options:
         - Recomp. Feature (built into the port)
         - Mod hook / host API addition
-        - Mod idea
+        - Mod request
         - RS64 Explorer (or the save editor)
     validations:
       required: true
@@ -19,12 +19,7 @@ body:
   - type: textarea
     id: what
     attributes:
-      label: What you want
+      label: Description
       description: What it should do, and why it's worth having.
     validations:
       required: true
-
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: Alternatives considered

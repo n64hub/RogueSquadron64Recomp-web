@@ -6,7 +6,7 @@ let menuSel = null;
 let menuPick = null;
 let menuLang = 'en';
 let menuGroup = '';
-const MENU_TYPES = ['action', 'toggle', 'cycle', 'slider', 'submenu', 'label'];
+const MENU_TYPES = ['action', 'toggle', 'cycle', 'slider', 'submenu', 'label', 'notice'];
 
 const MENU_KEYS = {
   action: ['quit', 'reset_controls', 'reset_flight', 'open_mods_folder', 'touch_layout', 'none'],
@@ -55,12 +55,13 @@ const MENU_CONDITION_LABEL = {
 };
 
 const MENU_TEXT_FIELDS = {
-  action: ['label', 'confirm'],
+  action: ['label', 'confirm', 'text'],
   toggle: ['label_on', 'label_off'],
   cycle: ['label', 'label_other'],
   slider: ['label', 'label_off', 'label_on'],
   submenu: ['label', 'title'],
-  label: ['label']
+  label: ['label'],
+  notice: ['label', 'title', 'text']
 };
 
 const MENU_FIELD_NAME = {
@@ -69,7 +70,8 @@ const MENU_FIELD_NAME = {
   label_off: 'Label when off',
   confirm: 'Confirm question',
   label_other: 'Label for a custom value',
-  title: 'Page title'
+  title: 'Page title',
+  text: 'Text under the title'
 };
 
 const MENU_KEY_FIELD = { action: 'action', toggle: 'toggle', cycle: 'cycle', slider: 'slider', submenu: 'action' };
@@ -301,7 +303,8 @@ async function showMenu(name)
       gap += r.button?.gap_after ?? 0;
     });
 
-    const from = shown.some((r) => r.button?.note) ? MENU_PAGE_NOTE_TOP : MENU_PAGE_TOP;
+    // note_needs_room in menu_layout.h: a note above the first line, between it and the title, takes no room.
+    const from = shown.some((r) => r.button?.note && (r.button.y || -146) + 13 > -144) ? MENU_PAGE_NOTE_TOP : MENU_PAGE_TOP;
 
     pageScale = Math.min(1, (MENU_PAGE_BOTTOM - from) / top);
 
@@ -992,14 +995,15 @@ async function menuInspector(menu, doc, b, groups, langMenu)
     return [field(MENU_FIELD_NAME[f] ?? f, elem('span', { className: 'menuText' }, input, globe)), gaps];
   };
 
-  for (const f of (MENU_TEXT_FIELDS[b.type ?? 'action'] ?? ['label']).filter((f) => f !== 'confirm'))
+  // An action's text shows only under its confirm question, so it sits with that below.
+  for (const f of (MENU_TEXT_FIELDS[b.type ?? 'action'] ?? ['label']).filter((f) => f !== 'confirm' && (f !== 'text' || b.type === 'notice')))
     parts.push(...textField(f));
 
   // The confirm question belongs to the action (asked before it runs), so it sits in the action's own section once there is one.
   const runs = (b.type ?? 'action') === 'action' && ((b.action && b.action !== 'none') || b.confirm != null);
 
   const actionEdit = runs && elem('div', { className: 'menuInspector menuActionEdit' }, elem('b', { textContent: 'Action Edit' }), ...textField('confirm'),
-    elem('small', { className: 'shotNote', textContent: 'Asked before the action runs; leave it empty to run it straight away.' }));
+    ...textField('text'), elem('small', { className: 'shotNote', textContent: 'Asked before the action runs; leave it empty to run it straight away.' }));
 
   // front_end only means something on a custom page, which can open from the front end and the pause menu alike; the game's own menus are one or
   // the other. It stays listed where a button already has it, so it can be cleared.

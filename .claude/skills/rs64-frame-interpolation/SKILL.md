@@ -1,5 +1,5 @@
 ---
-name: roguesquadron-frame-interpolation
+name: rs64-frame-interpolation
 description: Use when working on RT64 frame interpolation in RogueSquadron64Recomp - objects jitter, wobble, pulse, smear, flicker or snap at 60/120/144 Hz while the game runs ~30 fps; adding a new geometry path that must interpolate; touching matrixId / TransformGroup / G_EX_ID_* / ROGUESQ_F5_NODE_ID / sprite ids / regrid; or deciding whether interpolation can be enabled by default.
 ---
 
@@ -11,7 +11,7 @@ RT64 buffers one real game frame and draws in-between frames by pairing each tra
 
 ## Enabling
 
-- `roguesq_video.json`: `"frameInterpolation": true`, `"targetFramerate": 60` ([src/video/video_config.cpp:69](../../../src/video/video_config.cpp)). Code default is OFF ([src/video/rt64_render_context.cpp:210](../../../src/video/rt64_render_context.cpp)); its "effect quads flicker" rationale predates the sprite-id work and is stale.
+- `roguesq_video.json`: `"frameInterpolation": true`, `"targetFramerate": 60` (read in [src/video/video_config.cpp](../../../src/video/video_config.cpp)). Unset, interpolation is off.
 - Env: `ROGUESQ_RT_INTERP=<hz>` (`0` = off). Deterministic repro: `ROGUESQ_BOOT_TARGET=level:N` (attract demo is too noisy) plus a mission recording made at the target frame rate (`ROGUESQ_LS_REPLAY`, files in `tools/debug/recordings/`; it replays at its `hz=`); mute with `ROGUESQ_NO_AUDIO_UCODE=1`. **Test in the Release build**: Debug adds background work that distorts frame timing, and a recording made in one config replays differently in the other.
 
 ## Pipeline (lib/rt64/src)

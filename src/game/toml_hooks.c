@@ -31,6 +31,14 @@ void rs64_th_applyAccountUnlocksToSettings_8006E198(uint8_t* rdram, recomp_conte
     rs64_sound_settings_loaded(rdram);
 }
 
+// resetMixerVolumesAndFlags entry
+void rs64_th_resetMixerVolumesAndFlags_entry(uint8_t* rdram, recomp_context* ctx)
+{
+    (void)rdram;
+    (void)ctx;
+    rs64_sound_settings_restored();
+}
+
 // cinematicLoopBody entry
 void rs64_th_cinematicLoopBody_entry(uint8_t* rdram, recomp_context* ctx)
 {
@@ -621,7 +629,7 @@ void rs64_th_transformVec3ToNpcLocalWithScale_8001E168(uint8_t* rdram, recomp_co
 }
 
 // Units out of the active range for 21 frames are destroyed and respawned at their start, a loop the stock far plane hid: their range test
-// widens with the draw distance in normal play, so a unit in view stays where it is.
+// widens with the draw distance in normal play, so a unit in view stays where it is. Units out of view keep the stock range, or the ones left behind fill the object pool.
 static int s_unit_active_range = 0;
 
 // isNpcWithinActiveReferenceRange entry
@@ -637,7 +645,7 @@ void rs64_th_isPointXzWithinRangeOfRef_80047DF0(uint8_t* rdram, recomp_context* 
 
     const float d = rs64_draw_dist();
 
-    if (s_unit_active_range && d > 1.0f && !rs64_ls_session()) ctx->f0.fl *= d * d;
+    if (s_unit_active_range && d > 1.0f && !rs64_ls_session() && rs64_unit_keeps_far_range(rdram, (uint32_t)ctx->r5)) ctx->f0.fl *= d * d;
 
     s_unit_active_range = 0;
 }
@@ -1085,6 +1093,72 @@ void rs64_th_loadPlayerStartPosition_800B0060(uint8_t* rdram, recomp_context* ct
     rs64_env_flight_bounds(rdram);
 }
 
+// initGridLayerFromLevelData entry
+void rs64_th_initGridLayerFromLevelData_entry(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_level_set(0);
+}
+
+// initGridLayerFromLevelData 0x80045818
+void rs64_th_initGridLayerFromLevelData_80045818(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_level_set(1);
+}
+
+// updatePlayerCraftPhysics 0x800B2910
+void rs64_th_updatePlayerCraftPhysics_800B2910(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_probe(1);
+}
+
+// updatePlayerCraftPhysics 0x800B2918
+void rs64_th_updatePlayerCraftPhysics_800B2918(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_probe(0);
+}
+
+// tickCutsceneObject 0x800AF38C
+void rs64_th_tickCutsceneObject_800AF38C(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_probe(1);
+}
+
+// tickCutsceneObject 0x800AF394
+void rs64_th_tickCutsceneObject_800AF394(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_probe(0);
+}
+
+// tickCutsceneObject 0x800AF428
+void rs64_th_tickCutsceneObject_800AF428(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_probe(1);
+}
+
+// tickCutsceneObject 0x800AF430
+void rs64_th_tickCutsceneObject_800AF430(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_probe(0);
+}
+
+// sampleTerrainAtNpcPosition 0x80069830
+void rs64_th_sampleTerrainAtNpcPosition_80069830(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_swept(rdram, ctx);
+}
+
+// sampleTerrainAtNpcPosition 0x800698B0
+void rs64_th_sampleTerrainAtNpcPosition_800698B0(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_swept_out(rdram, ctx);
+}
+
+// sampleTerrainSurfaceAtWorldXz 0x80068A88
+void rs64_th_sampleTerrainSurfaceAtWorldXz_80068A88(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_water_ground(rdram, ctx);
+}
+
 // cinematicSplineWalkerNpcHandler 0x8005C2F0
 void rs64_th_cinematicSplineWalkerNpcHandler_8005C2F0(uint8_t* rdram, recomp_context* ctx) {
 
@@ -1174,6 +1248,11 @@ void rs64_th_addNpcToVisibilityBucket_8005804C(uint8_t* rdram, recomp_context* c
     }
 
     const int drawn = (ctx->r2 != 0) || (rs64_ls_any_session() && rs64_npc_draw_only_pass(rdram, ctx, s_npc_view_args)) || rs64_npc_box_pass(rdram, ctx, s_npc_view_args);
+
+    if (drawn)
+    {
+        rs64_unit_drawn_note(rdram, s_npc_view_args[2]);
+    }
 
     rs64_pop_note(rdram, ctx, s_npc_view_args[1], s_npc_view_args[2], drawn, s_view_seen, s_view_nx, s_view_ny);
 }
@@ -1274,6 +1353,48 @@ void rs64_th_refreshEffectObjectCamerasAndState_80053090(uint8_t* rdram, recomp_
         MEM_W(0x40, model) = MEM_W(0x24, craft);
         MEM_W(0x44, model) = MEM_W(0x28, craft);
         MEM_W(0x48, model) = MEM_W(0x2C, craft);
+    }
+}
+
+// initPlayerCraftMovementMode 0x800B3838: the start view (STANDARD, 2) was just stored at $s0 + 0x1C8; STARTING VIEW replaces it.
+void rs64_th_initPlayerCraftMovementMode_800B3838(uint8_t* rdram, recomp_context* ctx)
+{
+
+    rs64_start_view(rdram, ctx);
+}
+
+// updateMultiNodeAudioListeners 0x80050A98 (the view-switch handler's exit): VIEW IN / VIEW OUT snap instead of blending.
+void rs64_th_updateMultiNodeAudioListeners_80050A98(uint8_t* rdram, recomp_context* ctx)
+{
+
+    (void)ctx;
+    rs64_view_snap(rdram);
+}
+
+// updatePlayerCraftPhysics 0x800B20D4: $f20 is the stick turn's roll rate (the R roll takes another path).
+void rs64_th_updatePlayerCraftPhysics_800B20D4(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (rs64_auto_bank_off(rdram)) {
+        ctx->f20.fl = 0.0f;
+    }
+}
+
+// updatePlayerCraftPhysics 0x800B22B8: a turn against the bank was just halved ($f22 *= $f0); level wings read as banked right, so a flat turn left would always be.
+void rs64_th_updatePlayerCraftPhysics_800B22B8(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (rs64_auto_bank_off(rdram)) {
+        ctx->f22.fl /= ctx->f0.fl;
+    }
+}
+
+// updatePlayerCraftPhysics 0x800B31A0: $f6 is the bank the stick asks for, which the 60-degree clamp then rolls the craft toward.
+void rs64_th_updatePlayerCraftPhysics_800B31A0(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (rs64_auto_bank_off(rdram)) {
+        ctx->f6.fl = 0.0f;
     }
 }
 
@@ -1580,6 +1701,18 @@ void rs64_th_initOrUpdatePauseScreenDim_800C27CC(uint8_t* rdram, recomp_context*
     rs64_pause_slider_store(rdram, ctx);
 }
 
+// initOrUpdatePauseScreenDim 0x800C2844: the cursor steps up
+void rs64_th_initOrUpdatePauseScreenDim_800C2844(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_pause_list_step(rdram, ctx, -1);
+}
+
+// initOrUpdatePauseScreenDim 0x800C28D0: the cursor steps down
+void rs64_th_initOrUpdatePauseScreenDim_800C28D0(uint8_t* rdram, recomp_context* ctx) {
+
+    rs64_pause_list_step(rdram, ctx, 1);
+}
+
 // runPauseMenuStateMachine 0x800C3418
 void rs64_th_runPauseMenuStateMachine_800C3418(uint8_t* rdram, recomp_context* ctx) {
 
@@ -1865,6 +1998,42 @@ void rs64_th_initOrUpdatePauseScreenDim_800C2458(uint8_t* rdram, recomp_context*
     rs64_pause_confirm(rdram, MEM_HU(0x4, ctx->r18));
 }
 
+// runPauseMenuStateMachine 0x800C32B4: a toggle row's sprintf("%s\n%sAAA", label, ON/OFF) ($s4 + 0 = its label textId). The STEREO row takes
+// a plain row's format at 0x800A666C instead, so it shows only its label, which names the mode.
+void rs64_th_runPauseMenuStateMachine_800C32B4(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (rs64_pause_sound_row(MEM_HU(0x0, ctx->r20))) ctx->r5 = (gpr)(int32_t)0x800A666C;
+}
+
+// runPauseMenuStateMachine 0x800C32E0, the toggle row just laid out ($s1 = its text object, glyph count at +0x8, glyph x/y pairs at +0x10): the
+// STEREO row is centered like a plain row, x = -(the first trailing 'A' marker's x) / 2. The glyph pool is shared, so this is the last point it can be read.
+void rs64_th_runPauseMenuStateMachine_800C32E0(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (!rs64_pause_sound_row(MEM_HU(0x0, ctx->r20))) return;
+
+    const gpr lines = (gpr)MEM_W(0x10, ctx->r17);
+    const int half = -(int)MEM_H((MEM_HU(0x8, ctx->r17) - 2) * 4, lines) / 2;
+    const float x = (float)half;
+
+    MEM_W(0x18, ctx->r17) = *(const int32_t*)&x;
+}
+
+// runPauseMenuStateMachine 0x800C3800, the alignment pass ($s7 = the row record, $a0 its flags): the STEREO row skips the toggle column and keeps its x.
+void rs64_th_runPauseMenuStateMachine_800C3800(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (rs64_pause_sound_row(MEM_HU(0x2, ctx->r23))) ctx->r4 &= ~(gpr)0xE;
+}
+
+// initOrUpdatePauseScreenDim 0x800C258C: a sound-word toggle row is about to flip bit $a1, and bit 7 (mono) is the STEREO row.
+void rs64_th_initOrUpdatePauseScreenDim_800C258C(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if ((int32_t)ctx->r5 == 7) rs64_sound_mode_step(rdram);
+}
+
 // initOrUpdatePauseScreenDim 0x800C214C: $s2 = the array for HUD+0xD6A ($s1 = HUD).
 void rs64_th_initOrUpdatePauseScreenDim_800C214C(uint8_t* rdram, recomp_context* ctx) {
     ctx->r18 = (gpr)(int32_t)rs64_pause_array_for(rdram, MEM_BU(0xD6A, ctx->r17), (unsigned)ctx->r18);
@@ -1882,6 +2051,22 @@ void rs64_th_runPauseMenuStateMachine_800C2A74(uint8_t* rdram, recomp_context* c
 
 void rs64_th_runPauseMenuStateMachine_800C3794(uint8_t* rdram, recomp_context* ctx) {
     ctx->r23 = (gpr)(int32_t)rs64_pause_array_for(rdram, MEM_BU(0xD6A, ctx->r30), (unsigned)ctx->r23);
+}
+
+// runPauseMenuStateMachine 0x800C2B0C / 0x800C2B30: on the first line ($s6 == 0) $v0 is the HUD's glyph id pool (+0x564) / x/y pool (+0x7C6); later lines
+// chain on from the line before. The pools live in RS64_HR_PAUSE_GLYPHS (0x280 ids, then 0x280 x/y pairs), so menu_elements can use their room.
+_Static_assert(0x280 * 6 <= RS64_HR_PAUSE_GLYPHS_END - RS64_HR_PAUSE_GLYPHS, "pause glyph pools outgrew their host RAM range");
+
+void rs64_th_runPauseMenuStateMachine_800C2B0C(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (ctx->r22 == 0) ctx->r2 = (gpr)(int32_t)RS64_HR_PAUSE_GLYPHS;
+}
+
+void rs64_th_runPauseMenuStateMachine_800C2B30(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (ctx->r22 == 0) ctx->r2 = (gpr)(int32_t)(RS64_HR_PAUSE_GLYPHS + 0x280 * 2);
 }
 
 // initOrUpdatePauseScreenDim 0x800C23EC / 0x800C240C: B in a submenu, before and after the game resets HUD+0xD6A to the root.
@@ -2570,7 +2755,17 @@ int rs64_th_runHangarSelectionFrame_800AADD8(uint8_t* rdram, recomp_context* ctx
 
 // Custom hangar ships (hangar_ships.cpp): hangarInitialize entry copies the stop tables and fills the bay table's spare bytes.
 void rs64_th_hangarInitialize_entry(uint8_t* rdram, recomp_context* ctx) {
-    rs64_ships_hangar_begin(rdram);
+    rs64_ships_hangar_begin(rdram, ctx);
+}
+
+// The Naboo starfighter decrypt's name test (v0 = 0 decrypts).
+void rs64_th_load_hmt_and_hob_800565FC(uint8_t* rdram, recomp_context* ctx) {
+    ctx->r2 = (gpr)(int32_t)rs64_ships_hmt_decrypt_test((uint32_t)ctx->r2);
+}
+
+// Confirm's test of the showing craft (v0 = 1 << craft) against the level's unlocked craft (v1).
+void rs64_th_updateHangarBayScene_800AC120(uint8_t* rdram, recomp_context* ctx) {
+    ctx->r3 = (gpr)(int32_t)rs64_ships_confirm_mask(rdram, (uint32_t)ctx->r3);
 }
 
 // The object array's allocation (a0 = its bytes): room for the ships.
@@ -2661,12 +2856,12 @@ void rs64_th_bridgeLoadShipBlueprints_800B17D4(uint8_t* rdram, recomp_context* c
     rs64_ships_bp_load_next(rdram, ctx);
 }
 
-// s4 = the level's craft mask, s6 = the unlocked craft mask.
+// s0 = the level, s4 = the level's craft mask, s6 = the unlocked craft mask. A ship counts as unlocked whenever the level allows its template.
 void rs64_th_layoutMenuTextRow_800B1858(uint8_t* rdram, recomp_context* ctx)
 {
 
-    ctx->r20 = (gpr)(int32_t)rs64_ships_craft_mask((uint32_t)ctx->r20);
-    ctx->r22 = (gpr)(int32_t)rs64_ships_craft_mask((uint32_t)ctx->r22);
+    ctx->r20 = (gpr)(int32_t)rs64_ships_craft_mask(rdram, ctx, (uint32_t)ctx->r16, (uint32_t)ctx->r20);
+    ctx->r22 = (gpr)(int32_t)((uint32_t)ctx->r22 | ((uint32_t)ctx->r20 & ~0x1FFu));
 }
 
 void rs64_th_layoutMenuTextRow_800B187C(uint8_t* rdram, recomp_context* ctx) {
@@ -2677,8 +2872,9 @@ void rs64_th_layoutMenuTextRow_800B19B4(uint8_t* rdram, recomp_context* ctx) {
     rs64_ships_bp_layout_next(ctx);
 }
 
+// v0 = the craft mask of the level at 0x800CDAC1.
 void rs64_th_runScriptedCraftCinematicEvent_800B1204(uint8_t* rdram, recomp_context* ctx) {
-    ctx->r2 = (gpr)(int32_t)rs64_ships_craft_mask((uint32_t)ctx->r2);
+    ctx->r2 = (gpr)(int32_t)rs64_ships_craft_mask(rdram, ctx, MEM_BU(0x800CDAC1, 0), (uint32_t)ctx->r2);
 }
 
 void rs64_th_runScriptedCraftCinematicEvent_800B12E0(uint8_t* rdram, recomp_context* ctx) {
@@ -2731,6 +2927,15 @@ void rs64_th_updateHangarBayScene_800AC304(uint8_t* rdram, recomp_context* ctx) 
 
 void rs64_th_updateHangarBayScene_800AC390(uint8_t* rdram, recomp_context* ctx) {
     rs64_ships_turn(rdram, -1);
+}
+
+// The turn's locked-craft test (v0 = the new stop's craft).
+void rs64_th_updateHangarBayScene_800AC310(uint8_t* rdram, recomp_context* ctx) {
+    ctx->r2 = (gpr)(int32_t)rs64_ships_turn_craft(rdram, (uint32_t)ctx->r2);
+}
+
+void rs64_th_updateHangarBayScene_800AC39C(uint8_t* rdram, recomp_context* ctx) {
+    ctx->r2 = (gpr)(int32_t)rs64_ships_turn_craft(rdram, (uint32_t)ctx->r2);
 }
 
 // The turn start's bay -> stop search (s1), which covers the stock eight.
@@ -2823,6 +3028,11 @@ void rs64_th_hangarInitialize_800AACE4(uint8_t* rdram, recomp_context* ctx) {
 
 void rs64_th_composeNpcOrientationMatrix_800AB40C(uint8_t* rdram, recomp_context* ctx) {
     ctx->r2 = (gpr)(int32_t)rs64_ships_table((uint32_t)ctx->r2);
+}
+
+// v1 = the bay's craft, tested against the TIE (6) and Naboo starfighter (8) to hide them while locked; s2 = the bay.
+void rs64_th_composeNpcOrientationMatrix_800AB414(uint8_t* rdram, recomp_context* ctx) {
+    ctx->r3 = (gpr)(int32_t)rs64_ships_shown_craft((uint32_t)ctx->r18, (uint32_t)ctx->r3);
 }
 
 void rs64_th_updateHangarBayScene_800AC038(uint8_t* rdram, recomp_context* ctx) {
@@ -3107,6 +3317,47 @@ void rs64_th_cinematicLoopBody_800A615C(uint8_t* rdram, recomp_context* ctx) {
     if ((kind != 2 || (uint32_t)ctx->r21 == 0x13) && rs64_skip_any_cutscene()) ctx->r4 = 1;
 }
 
+// cinematicLoopBody 0x800A60DC: f22 is the playhead (0..1, clamped), from which gateCtr is set. The sound test holds it while paused and loops it.
+void rs64_th_cinematicLoopBody_800A60DC(uint8_t* rdram, recomp_context* ctx) {
+
+    if (rs64_sound_test_active()) ctx->f22.fl = rs64_sound_test_time(ctx->f22.fl);
+}
+
+// cinematicLoopBody 0x800A6208: v0 is the pressed buttons its skip test masks with 0xD000 (always tested in the theater). The sound test lets START and B through and adds them at 5:00.
+void rs64_th_cinematicLoopBody_800A6208(uint8_t* rdram, recomp_context* ctx) {
+
+    if (rs64_sound_test_active()) ctx->r2 = (gpr)rs64_sound_test_buttons((uint32_t)ctx->r2);
+}
+
+// tickSpeechSubsystem entry: the sound test's cutscene has no voice lines, so its speech state (0x80139C70) is never initialized and the tick replays clip 0 every few frames, a knock. The sound test has no speech.
+int rs64_th_tickSpeechSubsystem_entry(uint8_t* rdram, recomp_context* ctx) {
+    return rs64_sound_test_active();
+}
+
+// menuSubtype02Handler entry: the theater screen, reached through the SOUND TEST button's sub-type 26 confirm. It takes the theater entry's own exit (gGameSettings flag 0x400, 0x800C3720) without showing the screen.
+int rs64_th_menuSubtype02Handler_entry(uint8_t* rdram, recomp_context* ctx) {
+
+    if (!rs64_sound_test_armed()) return 0;
+
+    MEM_W(0x10, 0x80130B40) = MEM_W(0x10, 0x80130B40) | 0x400;
+
+    return 1;
+}
+
+// mainGameLoop 0x8003E1A0: the theater's first cutscene call, cinematicLoopBody(level, 0, 0), plays the sound test's slot instead.
+void rs64_th_mainGameLoop_8003E1A0(uint8_t* rdram, recomp_context* ctx) {
+
+    const int level = rs64_sound_test_start();
+
+    if (level >= 0) ctx->r4 = (gpr)level;
+}
+
+// mainGameLoop 0x8003E1A8: once the sound test returns, flag 0x800 ends the theater loop and the front end comes back.
+void rs64_th_mainGameLoop_8003E1A8(uint8_t* rdram, recomp_context* ctx) {
+
+    if (rs64_sound_test_finish()) MEM_W(0x10, ctx->r19) = MEM_W(0x10, ctx->r19) | 0x800;
+}
+
 // runModelViewerLoop 0x800CA4BC: v0 is the crawl's seen bit, which lets A/START end it.
 void rs64_th_runModelViewerLoop_800CA4BC(uint8_t* rdram, recomp_context* ctx) {
 
@@ -3117,6 +3368,26 @@ void rs64_th_runModelViewerLoop_800CA4BC(uint8_t* rdram, recomp_context* ctx) {
 void rs64_th_updateEffectObjectOrientationQuat_8004E1C0(uint8_t* rdram, recomp_context* ctx) {
 
     if (rs64_mission_camera_tick()) MEM_W(0xEC, ctx->r18) = 0;
+}
+
+// destroyEffectObjectAndAssets 0x80052DCC: $v0 is getLevelDatItemByName's next shot. With none, take the function's own no-next-shot exit (L_80052E98) and its epilogue.
+int rs64_th_destroyEffectObjectAndAssets_80052DCC(uint8_t* rdram, recomp_context* ctx)
+{
+
+    if (ctx->r2 != 0)
+    {
+        return 0;
+    }
+
+    MEM_W(-0x3620, (gpr)(int32_t)0x80110000) |= 0x80;
+    ctx->r31 = MEM_W(0x20, ctx->r29);
+    ctx->r19 = MEM_W(0x1C, ctx->r29);
+    ctx->r18 = MEM_W(0x18, ctx->r29);
+    ctx->r17 = MEM_W(0x14, ctx->r29);
+    ctx->r16 = MEM_W(0x10, ctx->r29);
+    ctx->r29 = ADD32(ctx->r29, 0x28);
+
+    return 1;
 }
 
 // mainGameLoop 0x8003E114
@@ -3577,10 +3848,28 @@ void rs64_th_updatePlayerVehicleByControlMode_8004DAE0(uint8_t* rdram, recomp_co
     s_cam_step_owner = 0;
 }
 
-// npcTurretUpdate 0x800C96BC: fire cooldown
+// npcTurretUpdate 0x800C96BC: destruction countdown
 void rs64_th_npcTurretUpdate_800C96BC(uint8_t* rdram, recomp_context* ctx) {
 
     if (!rs64_rate_tick()) ctx->r2 += 1;
+}
+
+// npcGroundTroopUpdate 0x800E830C: $v1 = the shooting keyframe (4 fires)
+void rs64_th_npcGroundTroopUpdate_800E830C(uint8_t* rdram, recomp_context* ctx) {
+
+    if (!rs64_rate_tick()) ctx->r3 = 0;
+}
+
+// tickObjectAnimSubstruct 0x800F0DF0: $f0 = shot timer +0xC after this frame's step
+void rs64_th_tickObjectAnimSubstruct_800F0DF0(uint8_t* rdram, recomp_context* ctx) {
+
+    if (!rs64_rate_tick() && ctx->f0.fl <= 0.0f) ctx->f0.fl = 1e-6f;
+}
+
+// tickObjectAnimSubstruct 0x800F0E30: $f0 = shot delay +0x10 after this frame's step
+void rs64_th_tickObjectAnimSubstruct_800F0E30(uint8_t* rdram, recomp_context* ctx) {
+
+    if (!rs64_rate_tick() && ctx->f0.fl <= 0.0f) ctx->f0.fl = 1e-6f;
 }
 
 // audioCueDispatcherNpcHandler 0x8005CE14: a laser bolt's per-frame lifetime step ($f2 = 0.2)

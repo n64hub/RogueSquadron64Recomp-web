@@ -2,6 +2,8 @@
 
 What each release target needs installed, and how it is built. Two hosts cover everything: **Windows** (Windows builds, Android) and **Ubuntu 24.04**, native or WSL2 (every Linux build). `tools/release/bundle-release.ps1` (VS Code task **Package: Release bundle**) drives both from Windows and writes the packages to `build/packages/<version>/` (the VS Code task asks for a folder, default your Desktop).
 
+It checks each package as it is made, and a package that fails is marked FAILED in the summary. The checks fail a package that holds a ROM, saves, settings, pending mods, a game built with the MCP bridge, or mods other than the ones `mods/platforms.json` lists for its platform. Linux packages go through `tools/release/linux/test-package.sh`, without its boot and replay steps.
+
 All targets compile the same generated game code, so every host needs the shared inputs first.
 
 ## Targets
@@ -102,6 +104,8 @@ sudo apt -o Dpkg::Options::="--force-overwrite" install \
 ### AppImage
 
 Nothing to install on the build host: `tools/release/linux/make-appimage.sh` downloads appimagetool 1.9.1 and the type-2 runtime 20251108 into `~/.cache/rs64-appimage`. On WSL it runs them with `APPIMAGE_EXTRACT_AND_RUN=1` (no FUSE). Players need `libfuse2t64` (or the same variable) to run it.
+
+Each AppImage gets a `.zsync` file next to it. Upload both to the GitHub release so AppImage updaters (AppImageUpdate, Gear Lever) can update in place. They follow the latest full release, not pre-releases.
 
 ### Flatpak
 

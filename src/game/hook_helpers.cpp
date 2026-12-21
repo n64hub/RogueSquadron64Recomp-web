@@ -31,6 +31,7 @@
 #include "game/upstream_compat.h"   // rs64_fb_guards_mask
 #include "game/game_state.h"
 #include "game/game_rate.h"
+#include "game/nav_sequencer.h"
 #include "host_api/host_api.h"
 #include "lockstep/lockstep_core.h"
 #include "game/mod_content/asset_overrides.h"
@@ -434,6 +435,31 @@ extern "C" void rs64_vr_death_camera(uint8_t* rdram, recomp_context* ctx)
     }
 
     mips_call(rdram, ctx, kCrashCamera, { (uint32_t)ctx->r20 });
+}
+
+// STARTING VIEW: $s0 is the player + 4, its view index at +0x1C8. Demos, recordings and replays keep the game's view, VR its own cockpit handling,
+// and the AT-ST level (0x14) has its own view set.
+extern "C" void rs64_start_view(uint8_t* rdram, recomp_context* ctx)
+{
+
+    constexpr uint32_t kCurrentLevel = 0x80130B70u;
+    constexpr uint32_t kAtStLevel = 0x14u;
+
+    const int view = rs64::video::start_view();
+
+    if (view == rs64::video::kStandardView || rs64_vr_active() || rs64_ls_any_session() || rs64::ls::demo_active(rdram) || rw(rdram, kCurrentLevel) == kAtStLevel)
+    {
+        return;
+    }
+
+    ww(rdram, (uint32_t)ctx->r16 + 0x1C8u, (uint32_t)view);
+}
+
+// AUTO BANK off: the stick turn adds no roll. Demos, recordings and replays keep the game's turn so their input plays back the same.
+extern "C" int rs64_auto_bank_off(uint8_t* rdram)
+{
+
+    return !rs64::video::auto_bank() && !rs64_ls_any_session() && !rs64::ls::demo_active(rdram);
 }
 
 // VR: the head can look anywhere, so the forward view trapezoid becomes a square around the camera cell (cx, cz) reaching as far as the trapezoid did.
@@ -1066,6 +1092,32 @@ extern "C" void rs64_unit_range_note(uint8_t* rdram, uint32_t unit, int in_range
     }
 }
 
+// The mission frame each unit was last drawn, keyed by the unit pointer isNpcWithinActiveReferenceRange tests.
+static std::unordered_map<uint32_t, uint32_t> s_unit_drawn;
+
+extern "C" void rs64_unit_drawn_note(uint8_t* rdram, uint32_t unit)
+{
+
+    s_unit_drawn[unit] = rw(rdram, 0x8013889Cu);
+}
+
+// The draw distance keeps a unit active past the stock range only while it was drawn lately and the object pool (free count 0x80130BC8) has room.
+// Without both, the trench walls left behind on The Death Star Trench Run filled the pool and new laser bolts were evicted as they spawned.
+extern "C" int rs64_unit_keeps_far_range(uint8_t* rdram, uint32_t unit)
+{
+
+    constexpr int32_t kPoolMargin = 24;
+    constexpr uint32_t kDrawnWindow = 30u;
+    const auto it = s_unit_drawn.find(unit);
+
+    if ((int32_t)rw(rdram, 0x80130BC8u) <= kPoolMargin || it == s_unit_drawn.end())
+    {
+        return 0;
+    }
+
+    return (rw(rdram, 0x8013889Cu) - it->second) <= kDrawnWindow;
+}
+
 // Runs addNpcToVisibilityBucket again with the display widening on, for an object the stock test rejected: it joins the draw list and its LOD updates, but the fields game logic reads go back to their stock values.
 static int npc_draw_only_call(uint8_t* rdram, recomp_context* ctx, const uint32_t* args)
 {
@@ -1396,7 +1448,15 @@ extern "C" int rs64_fixed_step(void)
 
     static const bool s_on = env_on("ROGUESQ_FIXED_STEP");
 
-    return (s_on || ultramodern::get_speed() != 1.0) ? 1 : 0;
+    if (ultramodern::get_speed() != 1.0)
+    {
+        return 1;
+    }
+
+    // Menus a boot target is only passing through follow real time, or they crawl whenever they draw slower than the paced rate.
+    const bool passing_menus = s_on && rs64_nav_active() && std::strncmp(rs64_state_current_id(), "menu.", 5) == 0;
+
+    return (s_on && !passing_menus) ? 1 : 0;
 }
 
 // Mission logic rate from ROGUESQ_GAME_HZ, VR or the TARGET FPS setting.
@@ -1691,6 +1751,12 @@ extern "C" void rs64_sound_settings_loaded(uint8_t* rdram)
 
     s_sound_seen = sound_snapshot(rdram);
     s_sound_loaded = true;
+}
+
+// RESTORE DEFAULTS on the Sound Settings page: the game's own reset sets STEREO, and SURROUND goes with it.
+extern "C" void rs64_sound_settings_restored(void)
+{
+    rs64::video::set_surround(false);
 }
 
 // Each present outside attract demos (which swap in their own settings): a change on the game's page goes to roguesq_video.json.

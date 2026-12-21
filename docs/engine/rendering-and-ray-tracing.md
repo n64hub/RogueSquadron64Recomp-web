@@ -34,7 +34,7 @@ What the rays hit is built each frame from the main view's draws plus a static t
 | Colours the reflection and GI rays see | `buildRS64HitColors` in `rt64_framebuffer_renderer_rs64.cpp` |
 | Lights that follow sprites or meshes | `f5_push_light`, `f5_push_sprite_presets`, `f5_push_mesh_presets` in the F5 GBI |
 
-The [roguesquadron-raytracing skill](../../.claude/skills/roguesquadron-raytracing/SKILL.md) covers the light pipeline, coordinate spaces and preset keys in depth.
+The [rs64-raytracing skill](../../.claude/skills/rs64-raytracing/SKILL.md) covers the light pipeline, coordinate spaces and preset keys in depth.
 
 ## How objects render
 
@@ -45,7 +45,7 @@ The [roguesquadron-raytracing skill](../../.claude/skills/roguesquadron-raytraci
 | Model UVs | The `03 82` texcoord scale (DMEM 0x140) handled in `rt64_gbi_f3dfactor5.cpp`; compare against `f5_dl_walk.py --tex` |
 | Terrain drawing | See [Terrain renderers](#terrain-renderers) |
 | What is drawn at all, culls, matrices | Game code through `rogue_squadron.toml` hooks; far-away objects are covered under [Far-distance objects](#far-distance-objects) |
-| Smoothness at 60 Hz and above | Matrix and sprite ids in the F5 GBI; see the [roguesquadron-frame-interpolation skill](../../.claude/skills/roguesquadron-frame-interpolation/SKILL.md) |
+| Smoothness at 60 Hz and above | Matrix and sprite ids in the F5 GBI; see the [rs64-frame-interpolation skill](../../.claude/skills/rs64-frame-interpolation/SKILL.md) |
 | A texture's pixels (no code) | A texture pack (F4 toggles replacement) or an asset mod: [modding.md](../guides/modding.md#texture-packs) |
 
 ### Terrain renderers
@@ -98,7 +98,9 @@ RT64 never sees the model, only that display list, and it identifies a texture b
 
 **Follow the material.** The HMT has two materials, `mat_0` and `mat_1`, both type 2: bit 0 is clear, and the texture section is empty. The chain stops at step 2: there is no global texture entry, and `emitMaterialTexturedDL` emits no texture load. The dome is untextured.
 
-**Where its look comes from.** Each face carries per-vertex RGBA colours, such as `0x646E9D7E`: blue at about half alpha, which makes it see-through. They reach RT64 through the F5 `0x02` command (`op_02_colors` in `rt64_gbi_f3dfactor5.cpp`). The game also loads `data/shield_PAL` (16 RGBA colours) through `loadShieldPalette` (0x8007C268) into the pointer at `0x8013A970`. `npcShieldUpdate` reads that pointer in four places and builds colour fades from it: a start colour plus a per-channel step to the next colour. Where those fades are applied is not traced yet.
+**Where its look comes from.** Each face carries per-vertex RGBA colours, such as `0x646E9D7E`: blue at about half alpha, which makes it see-through. They reach RT64 through the F5 `0x02` command (`op_02_colors` in `rt64_gbi_f3dfactor5.cpp`). The game also loads `data/shield_PAL` (16 RGBA colours) through `loadShieldPalette` (0x8007C268) into the pointer at `0x8013A970`. `npcShieldUpdate` reads that pointer in four places and builds colour fades from it: a start colour plus a per-channel step to the next colour. Each fade is one of four glow layers that sweep the dome and then expire. `transformMeshVerticesForNpc` (0x8007A9C8) writes each vertex's color as the sum of the live layers, so with none live the dome is clear for a few frames. That is the original game.
+
+**Two draw modes.** On The Jade Moon the dome is drawn as about 100 calls, each with its own prim alpha. In CHICKEN it is one 200-triangle call that takes its alpha from the vertices. RT64 draws the far side first in both (`shieldDraw` and `farSideFirst` in `rt64_rs64_shadows.h`). Otherwise the near panels blend under the far ones and show as blocks.
 
 **So a dome change goes here:**
 
@@ -106,6 +108,7 @@ RT64 never sees the model, only that display list, and it identifies a texture b
 | --- | --- |
 | Different colour, opacity or shape | The vertex colours or geometry in `shield_HOB` / `shield_h_HOB`, as an asset mod ([modding.md](../guides/modding.md)) |
 | Colours are right in the display list but draw wrong | `op_02_colors` and the combiner state in the F5 GBI |
+| Blocks or panels lit unevenly | `rs64OrderShields` in `rt64_state.cpp`: check that `shieldDraw` matches the level's draw mode |
 | A fade or flash runs at the wrong speed (for example above 30 fps) | A `[[patches.hook]]` on `npcShieldUpdate`, following the frame-rate rules |
 | Glow under ray tracing | The `emissive_shield_dome` preset (mesh `shield`) in [default_lights.json](../../src/video/default_lights.json), already shipped |
 

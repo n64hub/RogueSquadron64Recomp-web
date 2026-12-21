@@ -32,6 +32,7 @@ namespace rs64::input {
 // Look* hold C-Up and point the stick while pressed (the game's look-around), for hats.
 // Throttle is a positional axis (full travel, dir picks which end is forward) that sets flight speed directly.
 // Roll* (a twist or rudder axis) drive stick X while the Roll button (R) is held, the game's pure roll; pitch stays on the stick.
+// ViewIn / ViewOut step the flight camera one view closer or farther (COCKPIT, CLOSE, STANDARD, FAR) per press.
 enum class Target : int {
     A, B, Z, Start,
     DpadUp, DpadDown, DpadLeft, DpadRight,
@@ -41,10 +42,11 @@ enum class Target : int {
     LookUp, LookDown, LookLeft, LookRight,
     Throttle,
     RollLeft, RollRight,
+    ViewIn, ViewOut,
     Count
 };
 
-enum class SourceKind : uint8_t { None, Key, PadButton, PadAxis, MouseButton, MouseAxis, JoyButton, JoyAxis, JoyHat, VrButton, VrAxis };
+enum class SourceKind : uint8_t { None, Key, PadButton, PadAxis, MouseButton, MouseAxis, JoyButton, JoyAxis, JoyHat, VrButton, VrAxis, MouseWheel };
 
 // VR controller buttons (VrButton codes; bit n of RawState::vr_buttons).
 enum VrButton : int { VrA, VrB, VrX, VrY, VrMenu, VrStickClickL, VrStickClickR, VrTriggerL, VrTriggerR, VrGripL, VrGripR, VrButtonCount };
@@ -68,6 +70,7 @@ struct Held {
 //   JoyHat:      code = hat index, dir = SDL_HAT_UP/RIGHT/DOWN/LEFT bit, dev
 //   VrButton:    code = VrButton
 //   VrAxis:      code = 0 (x) or 1 (y) of the left thumbstick, dir = +1/-1 (y is up)
+//   MouseWheel:  code = 0, dir = +1 (up) / -1 (down); down for the poll its notches arrive in
 struct Source {
     SourceKind kind = SourceKind::None;
     int32_t    code = 0;
@@ -154,6 +157,10 @@ struct Bindings {
 
     float throttle_cruise   = 0.5f;   // throttle position [0,1] that gives the craft's cruise speed
 
+    // CONTROLS' INPUT DEVICE: empty lets every device fly, else only this one does (kDeviceKeyboard, kDeviceSticks or a pad_device_id). The name is shown while it is unplugged.
+    std::string input_device;
+    std::string input_device_name;
+
     // DualSense trigger resistance [0,1] for thrust/brake feel; 0 turns it off.
     float trigger_resistance = 0.25f;
     RumbleConfig rumble;
@@ -174,6 +181,9 @@ struct RawState {
     uint32_t                mouse_buttons= 0;          // SDL_GetMouseState button mask
     bool                    mouse_active = false;      // relative capture engaged
 
+    // Wheel notches since the last poll, up positive.
+    int                     mouse_wheel  = 0;
+
     // VR controllers: whether they report input, the held VrButton bits and the left thumbstick (y up).
     bool                    vr           = false;
     uint32_t                vr_buttons   = 0;
@@ -192,6 +202,9 @@ std::string source_label(const Source& s);     // "Space", "pad:a", "mouse:left"
 // Returns true if the profile is an active input source (keyboard_enabled, a
 // gamepad, or a connected joystick), false to signal "no controller".
 bool resolve(const Bindings& b, const RawState& s, uint16_t* buttons, float* x, float* y);
+
+// -1 while a VIEW IN input is down, +1 for VIEW OUT, else 0.
+int view_step(const Bindings& b, const RawState& s);
 
 // Throttle lever position in [0,1] (0 = back, 1 = forward) from the first connected Throttle bind, or -1 if none.
 float throttle_position(const Bindings& b, const RawState& s);
@@ -249,6 +262,21 @@ uint16_t menu_fixed_mask(const RawState& s, bool esc_is_start = false);
 
 // A menu's buttons: while a fixed menu input is held, its button replaces the menu buttons the bindings add (Return bound to fire is only A).
 uint16_t menu_buttons(uint16_t bound, uint16_t fixed);
+
+// Mouse buttons with none while unfocused, and any pressed just after the window gains focus (the click into it) held back until released.
+struct FocusClickFilter { bool was_focused = false; uint32_t swallow = 0; uint32_t focus_ms = 0; };
+
+uint32_t filter_focus_click(FocusClickFilter& f, bool focused, uint32_t buttons, uint32_t now_ms);
+
+// Bindings::input_device values besides a pad's "pad:<guid>:<ordinal>". Sticks is every flight stick together, so a split stick and throttle fly as one.
+inline constexpr const char* kDeviceKeyboard = "keyboard";
+inline constexpr const char* kDeviceSticks = "sticks";
+
+// Leaves only `device` in s (pad: the connected pad it names, or null). False when that device is not connected.
+bool lock_device(RawState& s, const std::string& device, _SDL_GameController* pad);
+
+// A device name as the menu font draws it, cut with "..." past 18 characters.
+std::string menu_device_name(const std::string& name);
 
 // Which inputs a rebind capture takes: anything (the F6 window), or one device's. Mouse motion never binds. With clear_keys, Delete and Backspace clear the binding instead.
 // lever: axes only, bound as soon as one moves, since a throttle lever stays where it is pushed and never releases.

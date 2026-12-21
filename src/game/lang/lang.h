@@ -22,6 +22,13 @@ const Language* active();
 // At least one language mod is enabled (fonts and the texture table are extended only then).
 bool installed();
 
+// The texture pool, texture record table and material slot table get room past the scene's own: for language mods' glyphs, or the controls
+// mod's BINDINGS glyph model (controls_menu.cpp), whose 28 textures the front end's stock tables can't hold.
+bool reserves_room();
+
+// The loaded text file is the front end's, not the game's: a text id means a different string in each.
+bool front_text_loaded();
+
 // Points every extended font's map bytes 0x80-0xFE at the code page glyphs, or back at the font's own characters when no mod language is active.
 void apply_maps(uint8_t* rdram);
 

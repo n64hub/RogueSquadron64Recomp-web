@@ -1,11 +1,14 @@
 #include "main/cli.h"
+#include "util/debug_logs.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 
 #ifdef _WIN32
 
@@ -14,6 +17,17 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shlobj.h>
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "uuid.lib")
+
+#elif defined(__ANDROID__)
+#include "main/android_host.h"
+#else
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 #endif
 
@@ -120,7 +134,7 @@ static const CliFlag kCliFlags[] = {
     {"audio-ucode",      "ROGUESQ_NO_AUDIO_UCODE",   CliFlag::Bool,  "0", "1", "MusyX synth (default); --no-audio-ucode uses the silent stub"},
     {"audio-gain",       "ROGUESQ_AUDIO_GAIN",       CliFlag::Value, "",  "",  "master gain multiplier (e.g. 0.35; 0 = silent)"},
     {"audio-latency-ms", "ROGUESQ_AUDIO_LATENCY_MS", CliFlag::Value, "",  "",  "audio buffer latency in milliseconds"},
-    {"dump-pcm",         "ROGUESQ_DUMP_PCM",         CliFlag::Value, "",  "",  "write synth output to a 22050 Hz stereo WAV at <path>"},
+    {"dump-pcm",         "ROGUESQ_DUMP_PCM",         CliFlag::Value, "",  "",  "write synth output to a 22050 Hz WAV at <path> (stereo, or 4 channels with SURROUND)"},
     {"fake-controller",  "ROGUESQ_FAKE_CONTROLLER",  CliFlag::Bool,  "1", "0", "fake a connected controller (headless runs)"},
     {"auto-start",       "ROGUESQ_AUTO_START",       CliFlag::Value, "",  "",  "pulse START after <ms> (headless runs)"},
     {"hide-window",      "ROGUESQ_HIDE_WINDOW",      CliFlag::Bool,  "1", "0", "create the window hidden (background process; no display/screenshots)"},
@@ -129,6 +143,7 @@ static const CliFlag kCliFlags[] = {
     {"fullscreen",       "ROGUESQ_FULLSCREEN",       CliFlag::Bool,  "1", "0", "start in borderless fullscreen (Alt+Enter toggles)"},
     {"language",         "ROGUESQ_LANGUAGE",         CliFlag::Value, "",  "",  "game text language for this run: en | de | fr or a language mod's code (the saved setting is unchanged)"},
     {"window-size",     "ROGUESQ_WINDOW_SIZE",      CliFlag::Value, "",  "",  "initial window client size WxH (e.g. 1280x720)"},
+    {"input-device",     "ROGUESQ_INPUT_DEVICE",     CliFlag::Value, "",  "",  "the only device that flies, for this run: auto | keyboard | sticks | pad:<guid>:<n> (the log lists each gamepad's guid, n counts from 0 among the same model)"},
     {"hotkeys",          "ROGUESQ_HOTKEYS",          CliFlag::Bool,  "1", "0", "function-key shortcuts (default from roguesq_input.json); --no-hotkeys leaves those keys to the game bindings"},
     {"widescreen",       "ROGUESQ_WIDESCREEN",      CliFlag::Bool,  "1", "0", "expand the aspect ratio to fill the window"},
     {"vsync",            "ROGUESQ_VSYNC",            CliFlag::Bool,  "1", "0", "wait for the monitor's refresh before showing a frame"},
@@ -137,11 +152,13 @@ static const CliFlag kCliFlags[] = {
     {"vr",               "ROGUESQ_VR",               CliFlag::Bool,  "1", "0", "play in a VR headset (OpenXR builds)"},
     {"preset",           "ROGUESQ_VIDEO_CONFIG",     CliFlag::Value, "",  "",  "display settings from a video preset (low | medium | high | ultra | original | vr) or a settings file; changes save there"},
     {"draw-distance",    "ROGUESQ_DRAW_DIST",        CliFlag::Value, "",  "",  "draw distance multiplier, 0.25-8 (e.g. 1.5; capped at 1.3 with legacy terrain)"},
-    {"texture-pack",     "ROGUESQ_TEXTURE_PACK",     CliFlag::Value, "",  "",  "load a texture pack: a folder, .zip or .rtz with rt64.json in it"},
+    {"texture-pack",     "ROGUESQ_TEXTURE_PACK",     CliFlag::Value, "",  "",  "texture pack for this run: a .rtz, .zip or folder with rt64.json in it, or a folder of packs (the first unless --texture-pack-index)"},
+    {"texture-pack-index", "ROGUESQ_TEXTURE_PACK_INDEX", CliFlag::Value, "", "", "which pack in the --texture-pack folder to load, from 0 in name order"},
     {"texture-dump",     "ROGUESQ_TEXTURE_DUMP_DIR", CliFlag::Value, "",  "",  "save every texture the game loads to <folder>, for making a texture pack (also turns on the F1 inspector)"},
     {"texture-dump-dir", "ROGUESQ_TEXTURE_DUMP_DIR", CliFlag::Value, "",  "",  "same as --texture-dump"},
     {"force-level",      "ROGUESQ_FORCE_LEVEL",      CliFlag::Value, "",  "",  "missions you launch from the menus are level N (0-18)"},
     {"force-craft",      "ROGUESQ_FORCE_CRAFT",      CliFlag::Value, "",  "",  "missions you launch from the menus use craft N (0-8)"},
+    {"mods",             "ROGUESQ_NO_MODS",          CliFlag::Bool,  "0", "1", "load your enabled mods (default); --no-mods starts with every mod off, without changing your saved mod list"},
 
 #ifdef RS64_MCP
     {"mcp-port",         "ROGUESQ_MCP_PORT",         CliFlag::Value, "",  "",  "dev: serve the RT64 MCP bridge on 127.0.0.1:<port> (tools/debug/mcp)"},
@@ -151,7 +168,200 @@ static const CliFlag kCliFlags[] = {
     {"record",           "ROGUESQ_LS_RECORD",        CliFlag::Value, "",  "",  "record the next mission's input to <path.rec>, to replay it later"},
     {"replay",           "ROGUESQ_LS_REPLAY",        CliFlag::Value, "",  "",  "play a recording made with --record (start its level with --boot-target)"},
     {"keep-running",     "ROGUESQ_LS_KEEP_RUNNING",  CliFlag::Bool,  "1", "0", "stay on the last screen when a replay ends instead of quitting"},
+    {"log",              "ROGUESQ_LOG_FILE",         CliFlag::Value, "",  "",  "write the game's log to <path>, for attaching to a bug report"},
 };
+
+// The file this run's log goes to, "" when it goes only to a terminal or a tool. The previous run's sits beside the default one.
+static std::string s_log_path;
+static const char* s_save_log_status = "";
+
+// Whether stderr reaches something that keeps it: a terminal, a file or a pipe. A double-clicked game has none.
+static bool stderr_kept()
+{
+
+#if defined(_WIN32)
+
+    const HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+
+    return h && h != INVALID_HANDLE_VALUE && GetFileType(h) != FILE_TYPE_UNKNOWN;
+
+#elif defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+    return true;
+#else
+
+    struct stat st{};
+
+    if (fstat(STDERR_FILENO, &st) != 0)
+    {
+        return false;
+    }
+
+    return isatty(STDERR_FILENO) || S_ISREG(st.st_mode) || S_ISFIFO(st.st_mode);
+
+#endif
+}
+
+void open_log_file()
+{
+
+    const char* path = recomp::dbg::env_str("ROGUESQ_LOG_FILE");
+
+    // A game started without a terminal logs to rs64.log in its data folder, for SAVE LOG.
+    if (!path)
+    {
+        if (stderr_kept())
+        {
+            return;
+        }
+
+        std::error_code ec;
+
+        std::filesystem::rename(kLogName, kPrevLogName, ec);
+        path = kLogName;
+    }
+
+    // Both streams append to one truncated file, so their lines interleave in order; unbuffered, so a crash loses nothing.
+    std::ofstream truncate(path, std::ios::trunc);
+
+    // A failed freopen closes the stream, so a path that can't be written leaves the log where it was.
+    if (!truncate.is_open())
+    {
+        fprintf(stderr, "[main] can't write the log to %s\n", path);
+
+        return;
+    }
+
+    truncate.close();
+
+    if (!freopen(path, "a", stderr) || !freopen(path, "a", stdout))
+    {
+        return;
+    }
+
+    setvbuf(stderr, nullptr, _IONBF, 0);
+    setvbuf(stdout, nullptr, _IONBF, 0);
+
+    std::error_code ec;
+
+    s_log_path = std::filesystem::absolute(path, ec).string();
+}
+
+#if !defined(__ANDROID__)
+
+// The player's Downloads folder: the shell's on Windows, XDG's on Linux, else ~/Downloads.
+static std::filesystem::path downloads_dir()
+{
+
+#if defined(_WIN32)
+
+    PWSTR w = nullptr;
+    std::filesystem::path dir;
+
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &w)))
+    {
+        dir = w;
+    }
+
+    CoTaskMemFree(w);
+
+    return dir;
+
+#else
+
+    const char* home = recomp::dbg::env_str("HOME");
+
+    if (!home)
+    {
+        return {};
+    }
+
+#if defined(__linux__)
+
+    // user-dirs.dirs holds a line like XDG_DOWNLOAD_DIR="$HOME/Downloads".
+    const char* config = recomp::dbg::env_str("XDG_CONFIG_HOME");
+    std::ifstream in(std::filesystem::path(config ? config : std::string(home) + "/.config") / "user-dirs.dirs");
+    static constexpr std::string_view kKey = "XDG_DOWNLOAD_DIR=\"";
+
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind(kKey, 0) != 0 || line.back() != '"') continue;
+
+        std::string dir = line.substr(kKey.size(), line.size() - kKey.size() - 1);
+
+        if (dir.rfind("$HOME", 0) == 0) dir = home + dir.substr(5);
+
+        return dir;
+    }
+
+#endif
+
+    return std::filesystem::path(home) / "Downloads";
+
+#endif
+}
+
+static void append_log(std::ofstream& out, const char* heading, const std::filesystem::path& path)
+{
+
+    std::ifstream in(path, std::ios::binary);
+
+    if (!in)
+    {
+        return;
+    }
+
+    out << "===== " << heading << " =====\n" << in.rdbuf() << '\n';
+}
+
+#endif
+
+void save_log()
+{
+
+#if defined(__ANDROID__)
+
+    const bool ok = rs64::android::save_log();
+
+#else
+
+    bool ok = false;
+    const std::filesystem::path downloads = downloads_dir();
+    const std::filesystem::path dir = downloads / "RS64";
+    std::error_code ec;
+
+    if (!s_log_path.empty() && !downloads.empty())
+    {
+        std::filesystem::create_directories(dir, ec);
+    }
+
+    if (!s_log_path.empty() && !downloads.empty() && !ec)
+    {
+        char name[64];
+        const time_t now = time(nullptr);
+
+        strftime(name, sizeof(name), "rs64-log-%Y%m%d-%H%M%S.txt", localtime(&now));
+
+        std::ofstream out(dir / name, std::ios::binary);
+        const std::filesystem::path current = s_log_path;
+
+        if (current.filename() == kLogName)
+        {
+            append_log(out, "previous run", current.parent_path() / kPrevLogName);
+        }
+
+        append_log(out, "this run", current);
+        ok = out.good();
+    }
+
+#endif
+
+    fprintf(stderr, "[main] save log: %s\n", ok ? "saved to Downloads/RS64" : "failed");
+
+    s_save_log_status = ok ? "SAVED TO DOWNLOADS" : "SAVE FAILED";
+}
+
+const char* save_log_status() {
+    return s_save_log_status;
+}
 
 static void print_cli_usage()
 {

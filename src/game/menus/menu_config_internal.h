@@ -41,6 +41,12 @@ struct Button {
     // Action: non-empty => YES/NO prompt
     std::string confirm;
 
+    // Small white text under a confirm prompt's title or a notice's.
+    std::string text;
+
+    // "type": "notice": a front-end action whose confirm screen is its title, text and BACK alone.
+    bool notice = false;
+
     // Action label
     std::string label;
 
@@ -179,6 +185,8 @@ uint32_t alloc_str(uint8_t* rdram, const std::string& s);
 void call_export(uint8_t* rdram, recomp_func_t* fn);
 void fire_action(const std::string& key);
 void toggle_flip(const std::string& key);
+bool steps_as_cycle(const std::string& key);
+void arm_cycle_back();
 nlohmann::json setting_rpc(const nlohmann::json& p);
 void input_set(const std::function<void(rs64::input::Bindings&)>& set);
 void reset_controls();
@@ -218,6 +226,8 @@ enum FrontMenu : uint8_t {
     MENU_PASSCODES           = 7,
     MENU_BIOGRAPHIES         = 8,
     MENU_LANGUAGE            = 9,
+    // The cutscene theater (the DIRECTOR passcode feature): its entry is intercepted by menuSubtype02Handler, which starts the cutscene loop.
+    MENU_THEATER             = 12,
     // Ids 0-12 are native (setupMenuData range-checks < 13); an id >= 13 bails to the shared tail with 0 entries, so our install hook fully builds it as a custom page.
     MENU_MOD_PAGE            = 13,
     MENU_NONE                = 0xFF,
@@ -262,6 +272,9 @@ struct SlotBinding {
 
     // Action with transition "account": the page shown after the pilot is chosen, and its exit condition.
     std::string pilot_page, exit_when;
+
+    // Confirm prompt or notice: the white text under its title.
+    std::string text;
 
     // Live label: the entry points at its own RDRAM buffer (never an alloc_str cache entry, which other labels share).
     std::string label_src, live_text;
@@ -326,10 +339,31 @@ constexpr const char* kModsPage = "mods";
 constexpr const char* kModPage = "mod";
 constexpr const char* kModSettingsPage = "mod_settings";
 constexpr const char* kModTextPage = "mod_text";
+
+// A main-menu entry's YES/NO prompt opens as a page, as OPTIONS does; rebuilding the main menu itself replays its logo intro.
+constexpr const char* kConfirmPage = "confirm";
 constexpr int kModsTopY = -146;
 
 // The small white text line under a page title (the MODS description, a page's note): hatten13, text group 8, slot 1.
 constexpr uint32_t kModsDescFont = 8, kModsDescFontSlot = 1;
+
+// Opens page target from the menu on screen as if its highlighted entry were pressed, or with prompt set a YES / NO prompt whose YES fires action (no action: a notice), text under its title;
+// false while another is in flight. host_press_busy: one is in flight or a prompt is up. host_press_lost: once, after one the menu never took.
+bool host_press(uint8_t* rdram, uint8_t target, const std::string& prompt = {}, const std::string& action = {}, const std::string& text = {});
+bool host_press_busy();
+bool host_press_lost();
+
+// A YES / NO prompt is drawn on the confirm page; with no action it is a notice (BACK alone). Its text shows under the title.
+bool confirm_prompt_shown();
+bool confirm_is_notice();
+const std::string& confirm_text();
+
+// Menu font 5 text: capitals, digits and spaces.
+std::string menu_font_text(const std::string& s);
+
+// Mods dropped on the main menu or MODS install there (each menu pass); YES on a replace prompt runs mods_install_dropped.
+void mods_drop_pass(uint8_t* rdram);
+void mods_install_dropped();
 
 bool mods_on_screen(uint8_t* rdram);
 bool mod_text_on_screen(uint8_t* rdram);
@@ -339,12 +373,33 @@ int mod_page_install(uint8_t* rdram, uint8_t parent);
 int mod_text_install(uint8_t* rdram, uint8_t parent);
 int mod_settings_install(uint8_t* rdram, uint8_t parent);
 void mods_image_load(uint8_t* rdram, recomp_context* ctx);
+
+// Front-end models drawn in the controller's place (mods_menu.cpp): a texture's pixels by name, RGBA5551 written into them, a model loaded from
+// frontend/controller/<name>, and one drawn this frame.
+uint32_t menu_texture(uint8_t* rdram, const std::string& name);
+void write_menu_texture(uint8_t* rdram, uint32_t data, const uint16_t* px, int w, int h);
+uint32_t load_menu_model(uint8_t* rdram, recomp_context* ctx, const std::string& name);
+void draw_menu_model(uint8_t* rdram, recomp_context* ctx, uint32_t mesh, bool still = false);
 bool mods_confirm(uint8_t* rdram, int e);
 void mods_pass(uint8_t* rdram, recomp_context* ctx);
 void mods_frame(uint8_t* rdram, recomp_context* ctx);
 void mods_draw_desc(uint8_t* rdram, recomp_context* ctx, const std::string& text, int y = kModsTopY);
+bool mods_desc_busy();
+
+// Text wrapped to at most lines description lines, each of its own lines starting a new one.
+std::string wrap_paragraphs(uint8_t* rdram, const std::string& s, int lines);
 
 bool langs_on_screen(uint8_t* rdram);
+bool packs_on_screen(uint8_t* rdram);
+
+// A TEXTURE PACKS page was entered: its rows start around the loaded pack.
+void pack_list_open();
+
+// The pause menu id is the TEXTURE PACKS pause page.
+bool pack_pause_page(uint8_t pause_menu);
+
+// The pause TEXTURE PACKS page's cursor step: entry is the game's new entry (before its wrap) and visible the rows above BACK; returns the entry to keep.
+int pack_pause_step(int entry, int dir, int visible);
 
 // ---- menu_font.cpp ----
 

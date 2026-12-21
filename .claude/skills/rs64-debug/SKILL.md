@@ -1,5 +1,5 @@
 ---
-name: roguesquadron-debug
+name: rs64-debug
 description: Debug and iterate on RogueSquadron64Recomp (the Star Wars Rogue Squadron N64 static-recompilation port; N64Recomp + N64ModernRuntime + RT64, Windows/MSVC-clang) using evidence, not screenshots. Use for ANY crash/hang/freeze/AV triage, for landing a durable game-logic override, or for proving a change correct WITHOUT asking the user to eyeball a frame. Covers: symbolizing access violations to the exact recompiled function (llvm-symbolizer against the PDB) instead of trusting a memorized RVA; reading the [cine-progress]/[vi]/[musyx-run] freeze signature; stopping only the game PID you launched (never by image name, never TaskStop); reaching any attract demo fast (ROGUESQ_FORCE_DEMO + ROGUESQ_CINE_FASTFWD); landing a game-logic override as a rogue_squadron.toml entry hook (covers func_map/LOOKUP_FUNC indirect calls); and perception-free validation via RDRAM dumps (ROGUESQ_DUMP_RDRAM_AT_VI), offline DL walks (f5_dl_walk.py --tex), offline texture decode from a dump, the TMEM-state trace (ROGUESQ_LOG_CI4_TMEM), PJ64 golden diffs (rdram_golden_diff.py / dl_diff.py) and MusyX audio diffs (audio_cmd_walk.py / audio_diff.py). Triggers on: access violation / C0000005 / av_rva, SEH caught, demo/cinematic freeze or deadlock, "which function crashed", getNpcCurrentHealth, patches build / PatchesLib / /FORCE:MULTIPLE / override didn't take effect, ROGUESQ_* env vars, RDRAM dump, TMEM, taskkill, and "how do I know this is correct without a screenshot". Complements f5-dl-validate (F5 DL/opcode diffing), n64recomp-integration (recompiler + patches pipeline) and rt64-integration (renderer internals); this skill is the top-level debug/validate loop that ties them together. Read AGENTS.md first for the authoritative project map.
 ---
 
@@ -19,9 +19,8 @@ and produces unfalsifiable conclusions. Every claim must rest on a diff, a symbo
 DL, decoded bytes, or a golden comparison. A screenshot is a *lead* (something looks off), never a
 *verdict*. When you must look at a frame, immediately convert the lead into a byte-level check below.
 
-Corollary learned this session: **never trust a remembered address across a rebuild.** An av_rva that
-mapped to function X in one binary maps elsewhere after any regen/relink. Re-symbolize every time
-(see below). A whole "fix validated" conclusion was once wrong because it grep'd a stale RVA.
+**Never trust a remembered address across a rebuild.** An av_rva that mapped to function X in one binary
+maps elsewhere after any regen/relink. Re-symbolize every time (see below).
 
 ## Running and killing the game
 
@@ -35,7 +34,17 @@ ROGUESQ_AUDIO_GAIN=0 ROGUESQ_CINE_FASTFWD=200 ROGUESQ_FORCE_DEMO=<0-5> \
   Pins `demoId` every present so the attract mode loops that demo, skipping the gauntlet.
 - `ROGUESQ_CINE_FASTFWD=200` blasts the intro cinematic. `ROGUESQ_AUDIO_GAIN=0` mutes.
 - Capture stdout/stderr to a FILE (`> run.txt 2>&1`). Bash redirects don't flush before SIGTERM, but a
-  detached run you later stop with `taskkill` flushes fine. In PowerShell use the Start-Job pattern in AGENTS.md.
+  detached run you later stop with `taskkill` flushes fine. In PowerShell use a job:
+  ```powershell
+  $job = Start-Job -ScriptBlock {
+      Set-Location "$using:PWD\build\Debug"
+      & ".\RogueSquadron64Recomp.exe" *>&1
+  }
+  Start-Sleep -Seconds 30
+  Stop-Job $job
+  Receive-Job $job -Keep | Out-File -Encoding utf8 ..\..\dumps\probe_run.txt
+  Remove-Job $job
+  ```
 - **STOP ONLY YOUR OWN GAME, BY PID:** `taskkill //F //PID <pid>` (Git-Bash double-slash). After
   `./exe &` the Windows PID is in `/proc/$!/winpid`. Never use `//IM RogueSquadron64Recomp.exe`: it
   closes the user's own game too. The Claude `TaskStop`/killing the background task does NOT kill the
@@ -92,9 +101,15 @@ the PDB. Do this for EVERY distinct `av_rva` in the run (`grep -oE "av_rva=0x[0-
 - Crash dumps land in `dumps/crash-dumps/crash_*.dmp` (SEH handler / SIGABRT / F12 / dump-game.ps1).
 
 ### Crash-class cheatsheet
-AGENTS.md "When investigating a new crash" lists the AV-address -> bug-class table (small vs huge AV,
-the RT64 assertion classes, `vector subscript out of range`, `Failed to find function`, GBI-not-found).
-Read it before instrumenting.
+The crash message names the bug class (Windows wording; Linux and macOS report a fault through the guest-fault guard):
+
+- `Access violation reading address 0x1F8` (small) — NULL+offset deref, usually `hleGBI->map[opcode]` with NULL `hleGBI`. Guarded.
+- `Access violation reading address 0x1F2_xxxxxxxx` (huge) — stale GPU resource handle; renderer use-after-free.
+- `Assertion failed: ... rt64_gbi_f3d.cpp` — F3D handler hit an unimplemented case. Convert to log+skip.
+- `Assertion failed: ... rt64_native_target.cpp` — RT64 hit an unimplemented readback format. Convert to skip.
+- `vector subscript out of range` — STL bounds check, suppressed via `_CrtSetReportHook`.
+- `[null-call] addr=0x...` / `Failed to find function at 0x...` — recompiled MIPS called an unmapped fn-ptr. Stubbed.
+- `Unable to find a matching GBI in the current database` — unrecognized ucode task; the mid-task NULL guard catches the resulting deref, that geometry doesn't render.
 
 ## Where and how to apply fixes
 
@@ -136,9 +151,8 @@ python tools/debug/validate/f5_dl_walk.py dumps/foo.bin --json         # normali
 ```
 `--tex` prints, per bound texture: `timg fmt siz tile WxH cms/cmt mask faces` and the UV range. Face
 count + `end=clean/unknown` tells you the DL is structurally healthy. The `[vi] ... screen=N` log line
-tells you what you dumped: `screen=4` = in-mission gameplay, `screen>=6` = cinematic. A gameplay dump is
-now reachable because the structure-destruction demo freeze is fixed — earlier notes that say "can't
-reach a demo frame" are stale.
+tells you what you dumped: `screen=4` = in-mission gameplay, `screen>=6` = cinematic. Attract-demo
+gameplay frames can be dumped.
 
 The N64 format enum (do not misread): **0=RGBA, 1=YUV, 2=CI, 3=IA, 4=I**. `fmt=2 siz=0` = CI4 (the
 dominant model format, palette bank 15), NOT RGBA16.
@@ -148,12 +162,10 @@ Decode the exact texel bytes from the RDRAM dump and inspect the pixels directly
 rendered frame. Read `dump[physAddr]` (physAddr = guest & 0xFFFFFF); CI4/I4 are 4bpp, 2px/byte, 32
 bytes/row for a 64-wide tile; TLUT entries are RGBA5551 big-endian.
 - **Get the palette address from evidence, not a guess.** The TLUT source is in the `loadTLUT` SETTIMG
-  record (see the TMEM trace below); a wrong palette base makes a correct texture look like noise. This
-  session wasted a decode on `0x627200` when the real bank was `0x6272A0`.
+  record (see the TMEM trace below); a wrong palette base makes a correct texture look like noise.
 - To test the N64 odd-line swizzle: decode twice, once linear and once with odd rows' 32-bit (4-byte)
   halves swapped (`byte_in_row ^= 4` when `y & 1`). The version that yields a coherent image tells you
-  the correct interpretation. A working reference generator lives in the scratchpad
-  (`ci4_decode.py` / `i4_decode.py`) — copy and retarget `TEX`/`PAL`/`W`/`H`.
+  the correct interpretation.
 
 ### 4. TMEM-state trace (settle load vs palette vs sample)
 `ROGUESQ_LOG_CI4_TMEM=1` (target `ROGUESQ_CI4_TMEM_SRC=0xADDR`, default the hull CI4 `0x555490`) in
@@ -162,7 +174,7 @@ params (src/tile/dxt/imgsiz/words), the load-tile descriptor, where `loadTLUT` d
 (`tmem=` word), the RENDER-TILE descriptor (fmt/siz/line/tmem/**pal bank**/mask/cms/cmt), and the first
 CI4 rows of SRC vs the loaded TMEM. Use it to answer, with hard state:
 - Is the palette bank right? N64 CI4 bank *b* is at TMEM word `256 + b*16`; compare to where loadTLUT
-  landed. (Session result: bank 15 -> word 496, matched -> palette was NEVER the bug.)
+  landed (bank 15 = word 496).
 - Is the source pre-swizzled, and does RT64's decoder handle it? RT64's `TextureDecoder.hlsli`
   (`implLoadTMEM`, `sampleTMEM`) already applies the odd-line `wordIndex ^ 1` swap with
   `stride = line<<3`; decode params are built in `rt64_texture_cache.cpp:~1199` (`decodeCB.stride =
@@ -200,7 +212,13 @@ Capture many frames and count a per-frame quantity (magenta pixels in `ROGUESQ_R
    re-run, and validate with the SAME byte/address-level check — not a new screenshot.
 
 ## Known dead ends (don't re-derive)
-AGENTS.md "Avoid these dead ends" is authoritative. Session-specific additions: link-time overrides
+AGENTS.md "Avoid these dead ends" is authoritative. Debugging-specific additions: link-time overrides
 of recompiled functions (indirect calls silently missed them; use hooks); blanket CI4 deswizzle by address range (breaks terrain);
-trusting a memorized `av_rva` across a rebuild; and treating a screenshot as a verdict. The KSEG0 pointer
-guards are a tracked retirement, not cleanup fodder — leave them until the toml+regen migration.
+trusting a memorized `av_rva` across a rebuild; treating a screenshot as a verdict; a Y-flip or component
+swap on model textures (the cause was the missing `03 82` texcoord scale); and a `cv.wait` rewrite of RT64's
+present-queue busy-wait (`advanceToNextPresent`), which regressed the natural-exit rate. The
+`lld-link : warning : found both wmain and main` is benign (SDL2main provides wmain, ours wins).
+
+- **`op_80` as a sub-DL call** — treating its 24-bit w0 as a call target infinite-loops and hangs after ~200 DLs. It's a state/param load.
+- **Re-investigating a "missing state-1 writer" in the 5-slot table at `D_80154620`** — that's the speech/streamed-voice playback slots, not cinematic stages. The demo freeze it seemed to gate was the `bltzal` codegen bug.
+- **Shadowing `osPiStartDma_recomp` in `upstream_compat.cpp` with only the ROM-read branch** — boot needs the SRAM-read path too. Replicate `do_dma` in full or it regresses.

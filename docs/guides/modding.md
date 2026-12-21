@@ -24,6 +24,8 @@ Mods go in the `mods/` folder next to the game executable. A mod is either:
 - **a folder** with a `mod.json` manifest (menu, asset and native mods), or
 - **a `.nrm` file** (code mods; the manifest is packed inside).
 
+Players can also drop a `.nrm`, or a `.zip` holding `.nrm` files, on the game window at the main menu or the MODS page. The game installs it on the next start. A mod already installed with a different file asks before replacing it, and an identical copy is skipped. A mod installed as a folder is never replaced this way. The result shows under the MODS title: on the MODS page itself, or on a page of its own with BACK when dropped on the main menu.
+
 A minimal `mod.json`:
 
 ```json
@@ -172,6 +174,7 @@ Fog and clouds are in `assets/level/<folder>/environment.json`, where `<folder>`
 
 - `fog.start`: where fog begins, as a share of the view distance (stock levels use 0.9; the Nonnah 0.3).
 - `fog.reach`: at a longer draw distance, `scale` moves the fog out with it, `thin` keeps the stock fog and thins it out to the new edge, and `stock` holds a solid wall. Left out, `thin` when `start` is under 0.85, otherwise `scale`.
+- `solidWater`: `true` makes the player's craft hit the water like ground instead of flying under it. Left out, it is on for a mod level and off for a stock one. Other units keep the real ground under the water. The *Solid water* box under the water settings sets it.
 - `bounds`: the flight area, as `[min X, max X, min Z, max Z]`: how far in from each map edge, in units (a cell is 2), the craft is turned back. Left out, every side uses the level's own distance from its `player_StartPosition` (0 to 12 on stock levels, 30 on Gerrard V).
 - `clouds`: its presence adds Battle Above Taloraan's cloud sheets. `wind` is `[x, z]` in units per second. `altitude` holds them around one height (Y points down, so above the ground is negative); left out, they stay around the player, which suits a level with no ground. `tint` replaces their tan colour.
 - `cutscenes`: fog for the level's `intro`, `extro` or `special` cutscene, with the same `start`, `reach` and `color` fields as `fog`, for example `"cutscenes": { "intro": { "color": [40, 60, 90] } }`. A field left out keeps the level's.
@@ -191,7 +194,7 @@ A `ships.json` at the mod root adds ships to the craft-select hangar. Each flies
 ```
 
 - `id`: 1-9 of `a-z 0-9 _`, not ending in a digit (the game splits a trailing digit off a model path). The mod ships `assets/pl_crafts/<id>_HOB` / `_HMT`, whose object is named `<id>`, and may ship `pl_crafts/c_<id>` (cockpit), `ov/ov_<id>` / `ov/1v_<id>` (HUD icon) `blueprints/<id>` (its AVAILABLE CRAFT hologram, 64x80 4-bit intensity) and `pl_crafts/s_<id>` (its shadow in the hangar and in missions: the craft's left half from above, nose up, 32x64 4-bit, mirrored by the game); any left out is the template's. Its hangar line, `assets/pl_crafts/v_<id>`, is a MORT stream like a level's `brief` and plays instead of the template's. Its special-button animation, `assets/pl_crafts/a_<id>`, is a model animation in the game's own format (as `imp_stuff/atst_walk`: one track per part after the root, the end pose = engaged); it plays forward as the special engages and back as it releases, and parts without keys keep the craft's own motion. Its rules, `assets/pl_crafts/<id>_rules.txt` (the [level rules](#level-rules) script), run with the level's while it flies. AVAILABLE CRAFT lists a ship wherever its template is available, while eight craft or fewer show.
-- `template`: `xwing ywing awing vwing speeder falcon naboo` (not the TIE interceptor, which has its own hangar reveal, nor the T-16, which has no bay).
+- `template`: `xwing ywing awing vwing speeder falcon tie t16 naboo`. A ship shows in the hangar even while its template is locked. The T-16 has no hangar bay, so its ships take off like an X-wing.
 - `behaviours` (optional): the craft abilities it has, from any craft: `sfoils` (the X-wing's: the special button closes the wings for 1.5x speed and locks the guns, rotating the model's `wngrot_a` / `wngrot_b` parts), `boost` (the V-wing's: 6 s at a third over the craft's top speed, then 6 s capped at two thirds of it) and `aim` (the A-wing's wider aim assist). Left out, it has its template's own; an empty list turns them off. `sfoils` and `boost` share the special button, so a ship can't have both. The T-16 has no aim assist to widen.
 - `special` (optional): the special button's own settings, in place of the `sfoils` / `boost` presets: `{ "mode": "toggle" | "timed" | "none", "speed", "seconds", "cooldown", "guns" }`. A toggle engages over `seconds` (press again or brake to release) and multiplies the craft's speed by `speed` (0.25-3); a timed one stays engaged `seconds`, at `speed` times the top speed, then cools down for `cooldown` capped at two thirds of it. `"guns": false` locks the guns while engaged. Missing numbers take the preset's (toggle 1.5x for 1 s, guns off; timed 4/3 for 6 s, 6 s cooldown, guns on). The template's own S-foils or boost then stay off.
 - `stop`: where the hangar camera stops for it, as positions along its two camera routes (`camroute_0`, where the camera stands, and `camroute_1`, where it looks). Turning visits every stop in order of the first, ships among the stock bays.
@@ -306,13 +309,20 @@ A texture pack replaces the game's textures with higher-resolution or redrawn on
 
 ### Using a pack
 
-A pack is a `.rtz` file, a `.zip` or a folder, with `rt64.json` at its top level. Put it next to the game executable and start the game with its name:
+A pack is a `.rtz` file, a `.zip` or a folder, with `rt64.json` at its top level. Put it in the `texture_packs` folder next to `mods`. [RecompLauncher](https://recomplauncher.com) opens it with the *Texture packs* button.
+
+Pick a pack in **GAME SETTINGS > TEXTURE PACKS**, in the main menu or the pause menu. It changes at once and is remembered. The first pack in name order loads until you pick another or OFF. The page shows only when the folder holds a pack. One pack loads at a time.
+
+You can also drag a pack onto the game window at any time, even mid-mission. The game copies it into `texture_packs` and switches to it. A pack with the same name as one already there replaces it.
+
+To load a pack for one run without changing your pick, start the game with it:
 
 ```bash
 RogueSquadron64Recomp.exe --texture-pack my-pack.rtz
+RogueSquadron64Recomp.exe --texture-pack my-packs --texture-pack-index 1
 ```
 
-To use it every time, add `--texture-pack my-pack.rtz` to the game's shortcut. In [RecompLauncher](https://recomplauncher.com), pick the pack under *Add-ons* in the game's setup instead. The log says `[RT64] texture pack 'my-pack.rtz' load OK` when the pack was found. One pack loads at a time this way.
+`--texture-pack` takes a pack or a folder of packs. With a folder it loads the first pack, or the one `--texture-pack-index` names, counting from 0. Packs count in A-Z order of their file or folder name, extension included and case ignored, so `pack10` comes before `pack2`. Only `.rtz` and `.zip` files and folders with `rt64.json` in them count. The log says `[RT64] texture pack 'my-pack.rtz' load OK` when the pack was found.
 
 ### Making a pack
 

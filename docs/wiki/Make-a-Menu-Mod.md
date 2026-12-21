@@ -18,12 +18,13 @@ Open the **Menus** tab and pick a menu to preview it.
 
 | Type | What it is | Built-in choices |
 | --- | --- | --- |
-| `action` | Runs when pressed, optionally after a yes/no question | Quit (desktop), reset controls, open the mods folder, touch layout editor (Android), nothing (an info line) |
+| `action` | Runs when pressed, optionally after a yes/no question with text under it | Quit (desktop), reset controls, open the mods folder, touch layout editor (Android), nothing (an info line) |
 | `toggle` | On/off setting | Fullscreen, widescreen, frame interpolation, ray-traced lights, shadows, soft shadows, fog shafts, rumble, gyro aiming (Android), cutscene draw distance, frame writeback |
 | `cycle` | Steps through choices | Draw distance, resolution, anti-aliasing, frame rate, texture filter, upscale filter |
 | `slider` | A bar | Draw distance, mouse sensitivity, mouse smoothing, dead zone |
 | `submenu` | Opens a page | A new page (up to 11 buttons plus BACK) or a game menu |
 | `label` | Text the cursor skips | |
+| `notice` | Opens a page with a title, text and BACK (not in the pause menu) | |
 
 Settings apply at once and save with the game's settings.
 
@@ -53,6 +54,6 @@ Without a code mod, a button can't:
 
 Always:
 
-- Menus fit 12 lines; a new page holds 11 buttons plus BACK; pause menus about 16 lines.
+- Menus fit 12 lines; a new page holds 11 buttons plus BACK; pause menus about 18 lines before a page runs off the emblem.
 - Pause menu titles can't change.
 - The menu font has capitals, numbers and some punctuation only.

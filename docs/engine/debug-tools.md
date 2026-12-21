@@ -8,7 +8,7 @@ Crash and hang dumps are in [debugging-with-visual-studio.md](debugging-with-vis
 | --- | --- | --- |
 | Unit tests | `cmake --build build --config Release --target rs64_unit_tests` | Host, co-op mod and relay server logic, plus `style_check` |
 | Separate unit tests | `cmake --build build --config Release --target <name>` | `touch_input_test`, `video_config_test`, `transition_gate_test`, `input_bindings_test`, `fault_guard_test` |
-| Smoke test | `python -I tools/debug/smoke/smoke.py run`, then `compare` | Screenshots, game state, frame rate, memory and chase camera against a baseline run, and RetroAchievements triggers |
+| Smoke test | `python -I tools/debug/smoke/smoke.py run`, then `compare` | Screenshots, game state, frame rate, memory, chase camera and pause sliders against a baseline run, and RetroAchievements triggers |
 | Replay hashes | `tools/debug/recordings/run-replays.ps1` (`run-replays.sh` on Linux) | Each mission recording still plays out the same, frame hash by frame hash |
 | Explorer | `node tools/web/rs64-explorer/tests/run_all.mjs` | The RS64 Explorer's library and pages, without the game |
 | Modding docs | `node tools/web/rs64-explorer/tests/test_e2e_docs.mjs <rom.z64>` | Each wiki and guide example done as its page says (in the Explorer by clicking), installed into a copy of the Release game in `build/E2E` and played; logs in `dumps/e2e/`. A scenario's steps are the page's numbered list word for word, so changing a page's steps means changing its scenario, and a new list needs one. `--check` compares only the text, without the ROM (`run_all.mjs` runs it, with `test_doc_labels.mjs`, which looks for every control the wiki names in the Explorer) |
@@ -33,7 +33,20 @@ The separate tests are `EXCLUDE_FROM_ALL` targets, built and run one at a time f
 
 ### Smoke test
 
-**A full run is long:** about 30 minutes for each platform (Windows 32, Linux through WSL 37, the Android emulator over 30), so all three take close to two hours. Limit it with `--sections` and `--filter` while iterating.
+> [!IMPORTANT]
+> A full smoke run takes over an hour on Windows (1:05 on 2026-12-18, RTX 5080), and the Linux and Android runs take about as long again each. The machine is busy the whole time: `perf` and `demos` measure at real speed, so leave it alone while they run. While iterating, run only what changed with `--sections` and `--filter`, and before a commit use the short check in [AGENTS.md](../../AGENTS.md) (about a minute).
+
+Where the time goes, from that run (`runs.json` in the run folder keeps each run's own):
+
+| Section | Time | Section | Time |
+| --- | --- | --- | --- |
+| `achievements` | 21:00 | `cutscenes` | 1:32 |
+| `perf` | 14:55 | `menus` | 1:12 |
+| `camera` | about 13:00 | `all_mods` | 1:06 |
+| `memory` (with `vram`) | 6:09 | `drops` | 0:46 |
+| `demos` | 3:48 | `old_mods` | 0:41 |
+| `changes` | 3:33 | `pause` | 0:29 |
+| `levels` | 2:25 | `surround`, `audio`, `sliders` | 0:34 |
 
 `smoke.py run` stages the Release exe in `build/Smoke`, runs every target in [manifest.toml](../../tools/debug/smoke/manifest.toml) with a pinned profile and save (never yours), and writes `dumps/smoke/<tag>/<platform>/`. `compare` checks that against `dumps/smoke/baseline` and writes `results.js` into the run folder. Open [tools/debug/smoke/report/report.html](../../tools/debug/smoke/report/report.html) for a breakdown by section, sortable by biggest change, with each image beside its baseline and its changed pixels; its picker lists every compared run. `smoke.py serve` serves the same page with every run in `dumps/smoke`, compared when you open it, so a run still going or stopped needs no `compare`. Make a new baseline with `run --tag baseline`. A difference that is understood but not fixed goes in `[[known]]` at the end of the manifest, with its reason: the report then shows it as known instead of failed, and the row still fails for any problem no entry explains.
 
@@ -41,21 +54,32 @@ On Windows, `run` also writes the shader combinations every launch drew to `shad
 
 | Section | What it captures | Fails when |
 | --- | --- | --- |
-| `levels` | Each level's mission frames | Over 2.5% of pixels change, or the player or camera moves over 1 unit (enemies and wingmen drift from run to run, so only the picture checks them) |
+| `levels` | Each level's mission frames, and in the run's first level every pause-page setting through each value | Over 2.5% of pixels change, or the player or camera moves over 1 unit (enemies and wingmen drift from run to run, so only the picture checks them) |
 | `changes` | Each setting changed mid-mission, against an unchanged run | As `levels`; a `sim` setting is only compared with its own baseline |
 | `menus` | Each menu path | Over 0.05% of pixels change, or the game state differs |
-| `pause` | Every pause-page setting through each value | As `menus` |
+| `pause` | Each pause page, opened from the root | As `menus` |
 | `cutscenes` | Cutscene frames | Over 20% of pixels change (water, ground and subtitles follow the voice stream) |
-| `perf` | Each `video-presets/` preset at real speed | Average frame time grows over 15% |
-| `memory` | Private bytes at the same mission frame over six replays of level 3 | Median growth per replay from the third on is over 16 MB |
-| `camera` | Chase-camera distance per craft at each frame rate | Mean distance differs from the 30 fps run by over 5% |
-| `achievements` | The RetroAchievements set's triggers in each mission recording, replayed with the level's medal cleared | A run triggers other achievements than its `expect` list in the manifest |
+| `perf` | Each `video-presets/` preset at real speed on Defection at Corellia, Rescue on Kessel, Battle Above Taloraan, The Battle of Calamari, The Death Star Trench Run and The Battle of Hoth | Average frame time grows over 15% on the same GPU and driver |
+| `memory` | The game's memory at the same mission frame of every mission, played in turn three times over in one launch, not counting the graphics driver's own memory, which rises and falls by itself. `vram_level03` measures the GPU memory of one mission at MSAA 8X | Median growth per mission played, after the first round, is over 16 MB. VRAM over 1500 MB |
+| `camera` | Chase-camera distance per craft at 30 and 240 fps while it cruises, boosts and brakes, sampled every frame over each phase's last second | Mean distance in a phase differs from the 30 fps run by over 5% |
+| `sliders` | A pause slider held left, then right, at each frame rate | Its value after either hold differs from the 30 fps run by more than 1 |
+| `old_mods` | Every mod the last release shipped, all on, in place of the current ones (Windows) | A mod fails to open or load, or is not listed and on in the MODS page |
+| `all_mods` | Every mod the desktop build ships, all on at once, replaying mission recordings | A mod fails to load or is off, the mission faults, or a recording marked `gold` ends without gold |
+| `drops` | Mod files dropped on the window: a new mod, an installed one and a newer build on the main menu, one on MODS, one on OPTIONS (Windows) | The game does not install, report, prompt or ignore each one as it should |
+| `demos` | START pressed in each attract demo's opening cutscene, with frame interpolation on, at real speed | The main menu stops drawing after a demo |
+| `audio` | The game's sound while a mission recording replays | No sound at all, or against the baseline: sound in 10% more or less of the run, 25% louder or quieter, or a quiet stretch 1 s longer |
+| `surround` | SOUND TEST with SURROUND on: the TIE circling the camera on four channels (`surround_lap.py`) | Not four channels, where it is heard jumping more than 60 degrees in a quarter second, never fully front and fully back, or the rear trailing the front |
+| `achievements` | The RecompLauncher events and speedrun board, and the RetroAchievements set's triggers, in each mission recording, replayed with the level's medal cleared | A run sends or triggers other achievements than its `expect` list in the manifest, or a finished mission posts no board for its level |
 
-- `--sections` and `--filter` (folder names, such as `level03`) narrow a run. Images of targets you didn't run show as "not in this run", and `compare` exits non-zero because of them. An image only the current run has shows as "new".
+- `--sections` and `--filter` (folder names, such as `level03`) narrow a run. Images of targets you didn't run show as "not in this run", and `compare` exits non-zero because of them. A target only the current run has shows as "new", not failed. `--filter memory_level03` loops that one level six times in place of the chain, a few minutes.
+- Each finished target prints `[<section> n/N] <elapsed>, ~<time> left`. The estimate comes from the section times of the folder's last unfiltered run, so a folder's first run and every `--filter` run show the elapsed time only.
+- The report shows slider, surround, camera, demos and drops as tables of what each run measured beside its limit, memory and VRAM beside the frame rates, and a chart per craft of the camera distance over time at each frame rate, where frame-to-frame jitter shows as a jagged line. The header lists each run into the folder with its start, finish and length.
+- The smoke runs use their own mod set (`MODS` in `smoke.py`), which leaves the main menu with four entries. `--no-mods` starts the game itself with every mod off, without changing the saved mod list, to check a layout with mods off.
 - A crash, assertion or SEH line in the game log fails its target and leaves `faults.txt`. A target that fails to run leaves `error.txt`.
-- `achievements` signs the retroachievements mod in with the `login.json` that `RS64_RA_LOGIN` names (one the mod wrote after a sign-in) and skips without it. A replay keeps the mod spectating, so nothing reaches the account. It runs on Windows only.
-- `memory` takes the median because level 3 steps up once by about 64 MB, on the third or fourth replay, when the GPU allocator adds a block that it then keeps. A leak grows on every replay.
-- The default platform is the host's own: `windows` on Windows, `linux` on Linux, where it runs `build/Release` natively. From Windows, `--platforms linux,android,pi` runs the WSL build, the installed APK or the Pi over ssh, each configured with the MCP bridge on. `memory` runs only on the host's own game (on Linux it reads resident plus swapped memory from `/proc`), and from Windows `perf` runs on WSL only when named in `--sections`, since its frame rates go through Dozen. On Windows two games, each in its own copy of the game folder, play half the levels at once. The WSL game draws on a hidden Xvfb display (install `xvfb` in WSL), so it never takes focus. Set `RS64_WSL_SHOW=1` to see its window.
+- `achievements` signs the retroachievements mod in with the `login.json` that `RS64_RA_LOGIN` names (one the mod wrote after a sign-in). Without it only the RecompLauncher events are checked. Always Gold Medals is on for these runs, so each finished mission also checks its gold, and the run marked `gold_save` checks every rank. A replay keeps the mod spectating, so nothing reaches the account. It runs on Windows only.
+- `perf`, `memory` and `vram` record the graphics API, GPU and driver version. When the baseline was taken on another, `compare` names it beside the numbers, and a slower `perf` run doesn't fail. `memory` also shows how much RT64's GPU memory grows per replay, for information.
+- `memory` compares each mission with itself from one round to the next and divides by the missions in between, so the figure is per mission played. It takes the median because the GPU allocator steps up once by about 64 MB when it adds a block that it then keeps. A leak grows on every mission.
+- The default platform is the host's own: `windows` on Windows, `linux` on Linux, where it runs `build/Release` natively. From Windows, `--platforms linux,android,pi` runs the WSL build, the installed APK or the Pi over ssh, each configured with the MCP bridge on. `memory` runs on the host's own game (on Linux it reads resident plus swapped memory from `/proc`) and on Android (the app's total PSS from `dumpsys meminfo`), and from Windows `perf` runs on WSL only when named in `--sections`, since its frame rates go through Dozen. On Windows two games, each in its own copy of the game folder, play half the levels at once. The WSL game draws on a hidden Xvfb display (install `xvfb` in WSL), so it never takes focus. Set `RS64_WSL_SHOW=1` to see its window.
 
 ## Bugs only in Release
 
@@ -107,6 +131,7 @@ The primary correctness workflow — diff a live run against a Project64 golden 
 - `rdram_golden_diff.py` — RDRAM diff vs PJ64 (`--focus ADDR:SIZE` for field-level compare).
 - `state_diff.ps1` — **state-matched** decomp-vs-PJ64 memory diff: captures the recomp's RDRAM at several game states in one run (`ROGUESQ_DUMP_RDRAM_ON_STATE=a,b,c`, keyed to the game-state classifier) and diffs each vs a matching PJ64 golden (`dumps/pj64/rdram_state_<id>.bin`), focused via `focus_of.py` (state `focus` structs → `rdram_golden_diff --focus`). The two emulations compare by *logical state*, not wall-clock. PJ64 side needs state-tagged goldens (extend `pj64_rs64_dump.js`).
 - `audio_cmd_walk.py` / `audio_diff.py` — MusyX voice-command walk and diff (perception-free audio validation).
+- `surround_lap.py <capture.wav> <start> <end>` — channel levels and apparent bearing per quarter second from a 4-channel `--dump-pcm` capture taken with SURROUND on. Run it on two laps of the SOUND TEST: it exits 1 when the bearing jumps more than 60 degrees, as a mirrored rear pair does, or when the rear right trails the front right (it was a block, 8.7 ms, late).
 - `compare_mesg_trace.py` / `symbolize_mesg_trace.py` — message-order trace comparison (pair with `ROGUESQ_LOG_MESG_TRACE`).
 - `checkpoint.ps1` — orchestrates a capture + diff checkpoint.
 

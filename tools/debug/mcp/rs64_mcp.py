@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tmem_decode  # noqa: E402
@@ -143,6 +144,18 @@ class RamReader:
     def ok(p, size=0):
         return 0x80000000 <= p < 0x80800000 - size
 
+    def live_slots(self):
+        """(slot, context) of every allocated NPC slot. A freed slot keeps its old context pointer, so the free list (head 0x80130BB4, next at +4) is skipped."""
+        table = self.u32(0x80130BB0)
+        if not self.ok(table, 0x4000):
+            return []
+        free = set()
+        slot = self.u16(0x80130BB4)
+        while slot != 0xFFFF and slot < 0x800 and slot not in free:
+            free.add(slot)
+            slot = self.u16(table + slot * 8 + 4)
+        return [(s, self.u32(table + s * 8)) for s in range(0x800) if s not in free]
+
 
 @functools.cache
 def function_names():
@@ -201,7 +214,7 @@ def game_window(pid):
 
 
 def post_text(pid, text, backspaces=0, delay_ms=350):
-    """Type into the game window without focus: Backspace as WM_KEYDOWN/UP, each character as WM_CHAR (SDL_TEXTINPUT)."""
+    """Type into the game window without focus: Backspace and Enter ("\\n") as WM_KEYDOWN/UP, each other character as WM_CHAR (SDL_TEXTINPUT)."""
     if not WINDOWS:
         raise GameError("type_text runs only on Windows")
 
@@ -215,7 +228,11 @@ def post_text(pid, text, backspaces=0, delay_ms=350):
         user32.PostMessageW(hwnd, 0x101, 0x08, 1 | (0x0E << 16) | (3 << 30))
         time.sleep(delay_ms / 1000)
     for ch in text:
-        user32.PostMessageW(hwnd, 0x102, ord(ch), 1)
+        if ch == "\n":
+            user32.PostMessageW(hwnd, 0x100, 0x0D, 1 | (0x1C << 16))
+            user32.PostMessageW(hwnd, 0x101, 0x0D, 1 | (0x1C << 16) | (3 << 30))
+        else:
+            user32.PostMessageW(hwnd, 0x102, ord(ch), 1)
         time.sleep(delay_ms / 1000)
 
 
@@ -296,7 +313,9 @@ def capture_window(pid):
 ANDROID_SDK = os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or (os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk") if WINDOWS else os.path.expanduser("~/Android/Sdk"))
 ADB = os.path.join(ANDROID_SDK, "platform-tools", "adb" + EXE_SUFFIX)
 ANDROID_PACKAGE = "com.rs64recomp.app"
+# Windows' OpenSSH, or the newer one an update installs under Program Files (System32 then keeps scp.exe but no ssh.exe).
 SSH_EXE = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "OpenSSH", "ssh.exe") if WINDOWS else "ssh"
+SSH_EXE = SSH_EXE if (not WINDOWS) or os.path.isfile(SSH_EXE) else (shutil.which("ssh") or SSH_EXE)
 SCP_EXE = os.path.join(os.path.dirname(SSH_EXE), "scp.exe") if WINDOWS else "scp"
 ANDROID_FILES = f"/sdcard/Android/data/{ANDROID_PACKAGE}/files"
 # The session video settings on the device: read-only to the game, as the shell pushed it.
@@ -612,7 +631,9 @@ class Game:
             game_env["ROGUESQ_HLE_DEV_MODE"] = "1"
 
         # Game time steps one frame per frame, so a cutscene, menu or mission frame number is the same picture on every launch; env ROGUESQ_FIXED_STEP=0 plays on real time.
-        game_env["ROGUESQ_FIXED_STEP"] = "1"
+        # A recording with no boot target is flown by hand from the menus, so it plays on real time.
+        by_hand = bool(record) and "ROGUESQ_BOOT_TARGET" not in (env or {})
+        game_env["ROGUESQ_FIXED_STEP"] = "0" if by_hand else "1"
         # One line per destroyed unit, for the kills tool.
         game_env.setdefault("ROGUESQ_LOG_KILLS", "1")
         if platform == "windows" and os.path.isfile(RENDERDOC_DLL):
@@ -631,6 +652,10 @@ class Game:
             else:
                 game_env["ROGUESQ_LS_RECORD"] = self.game_path(record)
         game_env.update({k: str(v) for k, v in (env or {}).items()})
+
+        # A Windows path in a caller's variable (a replay, a PCM dump) is read by a WSL game at its /mnt path.
+        if platform == "linux" and WINDOWS:
+            game_env = {k: wsl_path(v) if re.match(r"^[A-Za-z]:[\\/]", v) else v for k, v in game_env.items()}
 
         game_args = ["--mcp-port", str(self.port), "--mute", "--unfocused"] + list(args or [])
         log = open(self.log_path, "wb")
@@ -894,13 +919,11 @@ class Game:
         me = vec(0x80137DC0)
         fwd = vec(0x80137DCC)
         heading = math.atan2(fwd[0], fwd[2])
-        table = u32(0x80130BB0)
         my_slot = u16(0x80137DBA)
         found = []
         walker = None
         seen = set()
-        for slot in range(0x800):
-            ctx = u32(table + slot * 8) if ok(table, 0x4000) else 0
+        for slot, ctx in ram.live_slots():
             if not ok(ctx, 0x40) or ctx in seen:
                 continue
             seen.add(ctx)
@@ -943,12 +966,10 @@ class Game:
         ram = RamReader(self)
         u32, u16, vec, ok = ram.u32, ram.u16, ram.vec, ram.ok
         names = function_names()
-        table = u32(0x80130BB0)
         seen = set()
         counts = {}
         found = []
-        for slot in range(0x800):
-            ctx = u32(table + slot * 8) if ok(table, 0x4000) else 0
+        for slot, ctx in ram.live_slots():
             if not ok(ctx, 0x40) or ctx in seen:
                 continue
             seen.add(ctx)
@@ -1049,9 +1070,15 @@ class Game:
             # Slot 0xFFFF: not spawned yet, or killed and removed.
             state = "inactive" if slot == 0xFFFF else ("dead" if not ok(ctx, 0x40) or u16(ctx + 0x14) & 0x10 else "alive")
             p = vec(it + 0x10)
+            live_at = u32(ctx + 8) if state == "alive" else 0
+
+            # A live unit is where it is now (context +8 points at its position), not where the level placed it.
+            if ok(live_at, 12) and all(math.isfinite(v) for v in vec(live_at)):
+                p = vec(live_at)
+
             d = [p[k] - me[k] for k in range(3)]
             bearing = math.degrees((math.atan2(d[0], d[2]) - heading + math.pi) % (2 * math.pi) - math.pi)
-            items.append({"dat": i, "name": ram.cstr(u32(it + 0xC)), "state": state, "effect": " ".join(effect), "dist": round(math.hypot(d[0], d[2]), 1), "bearing": round(bearing, 1)})
+            items.append({"dat": i, "slot": slot, "pos": [round(v, 2) for v in p], "name": ram.cstr(u32(it + 0xC)), "state": state, "effect": " ".join(effect), "dist": round(math.hypot(d[0], d[2]), 1), "bearing": round(bearing, 1)})
         return {
             "level": u32(0x80130B70),
             "flags": {i + 1: v for i, v in enumerate(flags) if v},
@@ -1150,6 +1177,14 @@ class Game:
             self.sock = None
 
     def close(self):
+        # A quit the game runs itself clears the pad's trigger resistance and lightbar, which a kill leaves set.
+        if not self.attached and self.sock is not None and self.alive():
+            try:
+                self.call("quit", timeout_s=2)
+                self.proc.wait(timeout=5)
+            except Exception:
+                pass
+
         self.disconnect()
         if self.attached:
             status = self.status()
@@ -1483,6 +1518,21 @@ def self_test(config="Debug"):
         assert game.call("frame_info")["clocks"]["dl"] > dl
     finally:
         game.close()
+
+    # Enter on PASSCODES must apply the code on ENTER CODE (row 2), not land on the hidden row 1 that opens ELITE ROGUES.
+    game = Game()
+    try:
+        game.launch(config, env={"ROGUESQ_BOOT_TARGET": "menu:OPTIONS/PASSCODES", "ROGUESQ_FIXED_STEP": "0"})
+        game.call("pause_at", {"clock": "menu.passcodes", "frame": 60}, timeout_s=180)
+        game.call("rdram_write", {"addr": 0x80130B58, "hex": "00000000"})
+        game.call("resume")
+        post_text(game.proc.pid, "WOISTHAN\n", 8)
+        time.sleep(1.5)
+        state = game.call("frame_info")["state"]
+        cheats = int(game.call("rdram_read", {"addr": 0x80130B58, "size": 4})["hex"], 16)
+        assert state == "menu.passcodes" and cheats & 0x08000000, (state, hex(cheats))
+    finally:
+        game.close()
     print("self-test OK")
 
 
@@ -1534,6 +1584,20 @@ def self_test_instances():
     join = coop_env("join", {"p1": host})
     assert join["ROGUESQ_MP"] == "join" and join["ROGUESQ_MP_ADDR"] == "127.0.0.1" and join["ROGUESQ_MP_PORT"] == env["ROGUESQ_MP_PORT"], join
     assert join["ROGUESQ_WINDOW_POS"] == "right", join
+
+    # Slots 3 and 5 are free (list 3 -> 5) but keep stale contexts; slot 4 is live.
+    ram = bytearray(0x800000)
+    struct.pack_into(">I", ram, 0x130BB0, 0x80200000)
+    struct.pack_into(">H", ram, 0x130BB4, 3)
+    for slot, ctx, nxt in ((3, 0x80300000, 5), (4, 0x80300040, 0xFFFF), (5, 0x80300080, 0xFFFF)):
+        struct.pack_into(">IH", ram, 0x200000 + slot * 8, ctx, nxt)
+
+    def fake_read(_method, args):
+        at = args["addr"] - 0x80000000
+        return {"hex": bytes(ram[at:at + args["size"]]).hex()}
+
+    live = [(s, c) for s, c in RamReader(types.SimpleNamespace(call=fake_read)).live_slots() if c]
+    assert live == [(4, 0x80300040)], live
 
     print("instance test OK")
 
@@ -1695,7 +1759,7 @@ def serve():
 
     @tool()
     def pause_at(clock: str, frame: int, timeout_s: float = 120, next: bool = False, speed: float | None = None) -> dict:
-        """Hold the game so the picture is `frame` of `clock`, then freeze RT64 on it. Clocks: cutscene (the cutscene's own frames; the boot logos, attract cutscenes and mission cutscenes), crawl, ingame (a recording's or replay's frame since the mission started; ls is the old name), or a game state id (mission, menu.main, ...; frames since entered). Use the clock the moment belongs to: a RenderDoc capture is named after the clocks running when it was taken (cap_cutscene-412_...), and those are the numbers to pass here. Launches run with ROGUESQ_FIXED_STEP=1, so game time advances one frame per frame and each of these frame numbers is the same picture on every launch. dl (display lists since boot) still depends on load times and is refused here (pause_now and step use it within a run). A frame already passed needs a relaunch, or next=true to wait for the clock to start over (the next cutscene, or the next mission for ingame); a run already going but short of `frame` counts. To freeze what is on screen now use pause_now; reading RDRAM needs no pause. speed (e.g. 16) runs the game that fast while waiting and puts the old speed back once held, landing on the same frame."""
+        """Hold the game so the picture is `frame` of `clock`, then freeze RT64 on it. Clocks: cutscene (the cutscene's own frames; the boot logos, attract cutscenes and mission cutscenes), crawl, ingame (frames since the mission started, the recording's frame numbers in a recording or replay; ls is the old name), or a game state id (mission, menu.main, ...; frames since entered). Use the clock the moment belongs to: a RenderDoc capture is named after the clocks running when it was taken (cap_cutscene-412_...), and those are the numbers to pass here. Launches run with ROGUESQ_FIXED_STEP=1, so game time advances one frame per frame and each of these frame numbers is the same picture on every launch. dl (display lists since boot) still depends on load times and is refused here (pause_now and step use it within a run). A frame already passed needs a relaunch, or next=true to wait for the clock to start over (the next cutscene, or the next mission for ingame); a run already going but short of `frame` counts. To freeze what is on screen now use pause_now; reading RDRAM needs no pause. speed (e.g. 16) runs the game that fast while waiting and puts the old speed back once held, landing on the same frame."""
         if clock == "dl":
             raise RuntimeError("dl frames drift between launches: pause on the cutscene/crawl/ingame/state clock the moment belongs to (a capture's name lists them), or pause_now and step")
 
@@ -1843,7 +1907,7 @@ def serve():
 
     @tool()
     def mods(set: dict[str, bool] | None = None) -> dict:
-        """Every installed mod: id, name, enabled, runtime_toggleable (false = a change applies at the next start) and achievements_ok (false = while it is on, missions do not count for achievements).
+        """Every installed mod: id, name, enabled, runtime_toggleable (false = a change applies at the next start) and achievements_ok (false = while it is on, missions do not count for achievements), then failed: each mod file the game could not open, with why.
         set {"<mod id>": true/false} switches mods as the in-game MODS page does and saves mods.json. changed lists what each mod now reads."""
         return game.call("mods", {"set": set} if set else {})
 
@@ -1876,7 +1940,7 @@ def serve():
 
     @tool()
     def type_text(text: str, backspaces: int = 0, delay_ms: int = 350) -> dict:
-        """Type on the PASSCODES / ENTER NAME letter wheels as the keyboard does (posted to the window, no focus needed): `backspaces` Backspaces first, then each character. Game must be running, not frozen. Enter adds the wheel letter instead of submitting: to submit, press ddown to ENTER CODE, then a."""
+        """Type on the PASSCODES / ENTER NAME letter wheels as the keyboard does (posted to the window, no focus needed): `backspaces` Backspaces first, then each character. "\\n" is Enter, which on PASSCODES submits the code. Game must be running, not frozen."""
         if not game.alive():
             raise GameError("game not running")
         post_text(game.proc.pid, text, backspaces, delay_ms)

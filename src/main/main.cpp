@@ -40,6 +40,7 @@
 #include "input/touch_menu.h"
 #include "input/touch_config.h"
 #include "game/game_state.h"           // rs64_state_current_id
+#include "game/menus/menu_config.h"
 #include "util/debug_logs.h"
 #include "util/settings_file.h"
 #include "host_api/host_api.h"
@@ -156,6 +157,14 @@ ultramodern::gfx_callbacks_t::gfx_data_t create_gfx()
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
 
+#if defined(_WIN32)
+
+    // A plug or unplug makes SDL scan for controllers for up to a third of a second, so the scan runs on the joystick thread (start_joystick_thread), not in an event pump.
+    // SDL's RawInput backend still does its share in the window thread's message handling: SDL_HINT_JOYSTICK_RAWINPUT=0 removes that stall too.
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+
+#endif
+
 #ifdef __ANDROID__
 
     // Touches must not also arrive as mouse clicks (the mouse bindings would fire).
@@ -204,6 +213,10 @@ ultramodern::gfx_callbacks_t::gfx_data_t create_gfx()
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         exit(EXIT_FAILURE);
     }
+
+#if defined(_WIN32)
+    start_joystick_thread();
+#endif
 
 #ifndef __EMSCRIPTEN__
 
@@ -588,11 +601,23 @@ void update_gfx(ultramodern::gfx_callbacks_t::gfx_data_t)
         SDL_SetRelativeMouseMode(want ? SDL_TRUE : SDL_FALSE);
         SDL_GetRelativeMouseState(nullptr, nullptr);
 
+        if (!want) g_capture_end_ms.store(SDL_GetTicks());
+
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
         if (!want) SDL_WarpMouseGlobal(s_cursor_x, s_cursor_y);
 #endif
 
         s_rel = want;
+    }
+
+    // A gamepad, stick or VR press hides the cursor over the focused window until the mouse moves.
+    const bool show = !(focused && g_cursor_hidden.load());
+    static bool s_cursor_shown = true;
+
+    if (show != s_cursor_shown)
+    {
+        SDL_ShowCursor(show ? SDL_ENABLE : SDL_DISABLE);
+        s_cursor_shown = show;
     }
 }
 
@@ -884,6 +909,7 @@ int main(int argc, char* argv[])
         return rc;
     }
 
+    rs64::cli::open_log_file();
     rs64::cli::register_play_link();
 
     // Without the ubershader RT64 queues every shipped shader combination at startup; the render context quits once they are compiled and saved.
@@ -1194,6 +1220,15 @@ int main(int argc, char* argv[])
     }
 
 #endif
+
+    rs64::menucfg::apply_pending_mods();
+
+    // --no-mods: every mod off for this run, the saved mod list untouched.
+    if (env_on("ROGUESQ_NO_MODS"))
+    {
+        recomp::mods::set_mods_off_for_run(true);
+        fprintf(stderr, "[mods] --no-mods: every mod is off for this run\n");
+    }
 
     recomp::start(recomp::Configuration{
         .project_version = { 0, 1, 0 },

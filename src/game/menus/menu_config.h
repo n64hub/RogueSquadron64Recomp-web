@@ -7,6 +7,9 @@ namespace rs64::menucfg {
 // English menu text as it shows in the current language, from mods' menu_text.json keyed by the English text (unchanged when there is none).
 std::string translate_live(const std::string& s);
 
+// Moves mods installed by drag and drop (waiting since the last run, as the running game holds its mod files open) into the mods folder; call before the mods are scanned.
+void apply_pending_mods();
+
 }
 
 // Host entry points for the custom front-end menu entries, called from the
@@ -32,6 +35,9 @@ int rs64_menu_slider_editing(void);
 void rs64_menu_hover_sound(int pause);
 // A tap/click at fraction f across a menu entry's text (front-end slot, or pause record nextMenu); a text slider's next confirm uses it.
 void rs64_menu_slider_click(int key, float f);
+// Right-click over a front-end slot or a pause line (its marker): 1 when the row is a cycle, which the click's confirm then steps back.
+int rs64_menu_cycle_back(int slot);
+int rs64_pause_cycle_back(unsigned marker);
 // 1 while a letter wheel (ENTER NAME, PASSCODES) takes typed keys; safe from any thread.
 int rs64_menu_typing(void);
 // SDL thread: typed UTF-8 text, or key '\b' (Backspace), for the letter wheel; 1 when taken.
@@ -45,4 +51,6 @@ int rs64_list_view(int* menu, int* total, int* visible, int* top, int* y0, int* 
 int rs64_menu_input_box(int slot, int* x);
 // SDL thread: the first row the list's scrollbar was dragged to, applied by the next menu pass.
 void rs64_list_scroll_to(int top);
+// SDL thread: a file dropped on the window (UTF-8 path); the next menu pass installs it as a mod when the main menu or MODS is up.
+void rs64_mods_dropped(const char* path);
 }

@@ -81,6 +81,5 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs
-      description: Console output around the problem. For a crash, mention whether a `dumps/crash-dumps/crash_*.dmp` was written (attach it zipped if you can).
-      render: text
+      label: Files
+      description: Start the game with `--log log.txt --record bug.rec` and reproduce the problem. Zip `log.txt`, `bug.rec`, `bug.rec.hash` and any `dumps/crash-dumps/crash_*.dmp` from the game folder and attach it. Without a command line, or on a phone, use Game Settings > EXTRA > SAVE LOG after the problem and attach the file it puts in Downloads/RS64.
