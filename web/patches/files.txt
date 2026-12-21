@@ -28,6 +28,10 @@
 # plume_d3d12.cpp and plume_render_interface_types.h: the game's plume resizes a D3D12 swap chain for its colour space,
 # maps a lost device's buffers to scratch and reports BC texture support, which the web's lost-device test, removal
 # log and dual-source blending capability are merged beside.
+# rt64_raster_shader.cpp and .h, rt64_raster_shader_cache.cpp, RasterPS.hlsl and rt64's CMakeLists.txt: the game's RT64
+# gives a Vulkan device without dual-source blending (every Mali) pixel shaders that blend by their one output's alpha
+# (NO_DUAL_SRC_BLEND, UsesSingleSourceBlend()), which the web's WebGPU shaders with and without dual-source blending
+# are merged beside. The game's are SPIR-V only, so a page builds none of them.
 # merged from N64Recomp-browser c252c3ade6a75ecc93e8882e5df529185b57efdf
 N64ModernRuntime librecomp/CMakeLists.txt
 N64ModernRuntime librecomp/include/librecomp/addresses.hpp

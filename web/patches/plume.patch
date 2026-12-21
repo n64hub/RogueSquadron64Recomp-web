@@ -332,10 +332,10 @@ index 090c4ba..be07b06 100644
      return 0;
  }
 diff --git a/plume_d3d12.cpp b/plume_d3d12.cpp
-index b12f634..d5d7457 100644
+index 69b172a..121cc62 100644
 --- a/plume_d3d12.cpp
 +++ b/plume_d3d12.cpp
-@@ -784,11 +784,23 @@ namespace plume {
+@@ -784,8 +784,11 @@ namespace plume {
          }
      }
  
@@ -344,11 +344,11 @@ index b12f634..d5d7457 100644
 +    // device (RenderDevice::isLost()). What would name, map, copy, bind or barrier one is skipped, and its GPU address is
 +    // 0, as what is written into a removed device's buffers is skipped where they map to nullptr.
      static void setObjectName(ID3D12Object *object, const std::string &name) {
-+        if (object == nullptr) {
-+            return;
-+        }
-+
-         const std::wstring wideCharName = Utf8ToUtf16(name);
+-        // ROGUESQ: null when creation failed on a lost device.
+         if (object == nullptr) {
+             return;
+         }
+@@ -794,6 +797,10 @@ namespace plume {
          object->SetName(wideCharName.c_str());
      }
  
@@ -359,7 +359,7 @@ index b12f634..d5d7457 100644
      // D3D12DescriptorHeapAllocator
  
      D3D12DescriptorHeapAllocator::D3D12DescriptorHeapAllocator(D3D12Device *device, uint32_t heapSize, D3D12_DESCRIPTOR_HEAP_TYPE heapType) {
-@@ -1303,7 +1315,7 @@ namespace plume {
+@@ -1308,7 +1315,7 @@ namespace plume {
          [[maybe_unused]] RenderDescriptorRangeType descriptorType = descriptorTypes[descriptorIndexClamped];
          assert((descriptorType == RenderDescriptorRangeType::ACCELERATION_STRUCTURE) && "Incompatible descriptor type.");
  
@@ -368,7 +368,7 @@ index b12f634..d5d7457 100644
              D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
              srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
              srvDesc.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
-@@ -1505,19 +1517,32 @@ namespace plume {
+@@ -1510,19 +1517,32 @@ namespace plume {
          const bool tearingAllowed = (swapChainFlags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0U;
          UINT syncInterval = (vsyncEnabled && !desc.enablePresentWait) ? 1 : 0;
          UINT flags = (!vsyncEnabled && tearingAllowed) ? DXGI_PRESENT_ALLOW_TEARING : 0;
@@ -403,19 +403,18 @@ index b12f634..d5d7457 100644
          getWindowSize(width, height);
  
          // Don't resize the swap chain at all if the window doesn't have a valid size.
-@@ -1525,13 +1550,18 @@ namespace plume {
+@@ -1530,7 +1550,8 @@ namespace plume {
              return false;
          }
  
+-        // ROGUESQ: already null when an earlier resize failed on a lost device.
 +        // A resize that failed (its device removed: a failed present makes the present thread resize) left no buffers,
 +        // and the thread asks again each frame until the device is replaced, so there may be none to release.
          for (uint32_t i = 0; i < desc.textureCount; i++) {
--            textures[i].d3d->Release();
--            textures[i].d3d = nullptr;
-+            if (textures[i].d3d != nullptr) {
-+                textures[i].d3d->Release();
-+                textures[i].d3d = nullptr;
-+            }
+             if (textures[i].d3d != nullptr) {
+                 textures[i].d3d->Release();
+@@ -1538,8 +1559,9 @@ namespace plume {
+             }
          }
  
 -        // A buffer count of 0 keeps the current one.
@@ -426,7 +425,7 @@ index b12f634..d5d7457 100644
              return false;
          }
  
-@@ -1902,18 +1932,20 @@ namespace plume {
+@@ -1910,18 +1932,20 @@ namespace plume {
  
          this->device = device;
  
@@ -449,7 +448,7 @@ index b12f634..d5d7457 100644
      }
  
      D3D12QueryPool::~D3D12QueryPool() {
-@@ -1923,6 +1955,14 @@ namespace plume {
+@@ -1931,6 +1955,14 @@ namespace plume {
      }
  
      void D3D12QueryPool::queryResults() {
@@ -464,7 +463,7 @@ index b12f634..d5d7457 100644
          void *readbackData = readbackBuffer->map();
          memcpy(results.data(), readbackData, sizeof(uint64_t) * results.size());
          readbackBuffer->unmap();
-@@ -1987,6 +2027,22 @@ namespace plume {
+@@ -1995,6 +2027,22 @@ namespace plume {
      }
  
      D3D12CommandList::~D3D12CommandList() {
@@ -487,7 +486,7 @@ index b12f634..d5d7457 100644
          if (d3d != nullptr) {
              d3d->Release();
          }
-@@ -2029,7 +2085,7 @@ namespace plume {
+@@ -2037,7 +2085,7 @@ namespace plume {
          auto makeBarrier = [&](ID3D12Resource *resource, D3D12_RESOURCE_STATES stateBefore, D3D12_RESOURCE_STATES stateAfter, bool supportsUAV, D3D12_RESOURCE_BARRIER &resourceBarrier) {
              resourceBarrier = {};
  
@@ -496,7 +495,7 @@ index b12f634..d5d7457 100644
                  return false;
              }
  
-@@ -2112,6 +2168,9 @@ namespace plume {
+@@ -2120,6 +2168,9 @@ namespace plume {
          const D3D12Buffer *interfaceBuffer = static_cast<const D3D12Buffer *>(shaderBindingTable.ref);
          assert(interfaceBuffer != nullptr);
          assert((interfaceBuffer->desc.flags & RenderBufferFlag::SHADER_BINDING_TABLE) && "Buffer must allow being used as a shader binding table.");
@@ -506,7 +505,7 @@ index b12f634..d5d7457 100644
  
          D3D12_GPU_VIRTUAL_ADDRESS tableAddress = interfaceBuffer->d3d->GetGPUVirtualAddress() + shaderBindingTable.offset;
          const RenderShaderBindingGroupInfo &rayGen = shaderBindingGroupsInfo.rayGen;
-@@ -2161,19 +2220,28 @@ namespace plume {
+@@ -2169,19 +2220,28 @@ namespace plume {
          switch (interfacePipeline->type) {
          case D3D12Pipeline::Type::Compute: {
              const D3D12ComputePipeline *computePipeline = static_cast<const D3D12ComputePipeline *>(interfacePipeline);
@@ -538,7 +537,7 @@ index b12f634..d5d7457 100644
              break;
          }
          default:
-@@ -2254,7 +2322,7 @@ namespace plume {
+@@ -2262,7 +2322,7 @@ namespace plume {
          if (view != nullptr) {
              const D3D12Buffer *interfaceBuffer = static_cast<const D3D12Buffer *>(view->buffer.ref);
              D3D12_INDEX_BUFFER_VIEW bufferView;
@@ -547,7 +546,7 @@ index b12f634..d5d7457 100644
              bufferView.Format = toDXGI(view->format);
              bufferView.SizeInBytes = view->size;
              d3d->IASetIndexBuffer(&bufferView);
-@@ -2273,7 +2341,7 @@ namespace plume {
+@@ -2281,7 +2341,7 @@ namespace plume {
              for (uint32_t i = 0; i < viewCount; i++) {
                  const RenderVertexBufferView &renderView = views[i];
                  const D3D12Buffer *interfaceBuffer = static_cast<const D3D12Buffer *>(renderView.buffer.ref);
@@ -556,7 +555,7 @@ index b12f634..d5d7457 100644
                  bufferViewVector[i].SizeInBytes = renderView.size;
  
                  [[maybe_unused]] bool slotFound = false;
-@@ -2417,10 +2485,18 @@ namespace plume {
+@@ -2425,10 +2485,18 @@ namespace plume {
  
          const D3D12Buffer *interfaceDstBuffer = static_cast<const D3D12Buffer *>(dstBuffer.ref);
          const D3D12Buffer *interfaceSrcBuffer = static_cast<const D3D12Buffer *>(srcBuffer.ref);
@@ -575,7 +574,7 @@ index b12f634..d5d7457 100644
          D3D12_BOX copyBox;
          if (srcBox != nullptr) {
              copyBox.left = srcBox->left;
-@@ -2450,6 +2526,10 @@ namespace plume {
+@@ -2458,6 +2526,10 @@ namespace plume {
  
          const D3D12Buffer *interfaceDstBuffer = static_cast<const D3D12Buffer *>(dstBuffer);
          const D3D12Buffer *interfaceSrcBuffer = static_cast<const D3D12Buffer *>(srcBuffer);
@@ -586,7 +585,7 @@ index b12f634..d5d7457 100644
          d3d->CopyResource(interfaceDstBuffer->d3d, interfaceSrcBuffer->d3d);
      }
  
-@@ -2459,6 +2539,10 @@ namespace plume {
+@@ -2467,6 +2539,10 @@ namespace plume {
  
          const D3D12Texture *interfaceDstTexture = static_cast<const D3D12Texture *>(dstTexture);
          const D3D12Texture *interfaceSrcTexture = static_cast<const D3D12Texture *>(srcTexture);
@@ -597,7 +596,7 @@ index b12f634..d5d7457 100644
          setSamplePositions(interfaceDstTexture);
          d3d->CopyResource(interfaceDstTexture->d3d, interfaceSrcTexture->d3d);
          resetSamplePositions();
-@@ -2470,6 +2554,10 @@ namespace plume {
+@@ -2478,6 +2554,10 @@ namespace plume {
  
          const D3D12Texture *interfaceDstTexture = static_cast<const D3D12Texture *>(dstTexture);
          const D3D12Texture *interfaceSrcTexture = static_cast<const D3D12Texture *>(srcTexture);
@@ -608,7 +607,7 @@ index b12f634..d5d7457 100644
          setSamplePositions(interfaceDstTexture);
          d3d->ResolveSubresource(interfaceDstTexture->d3d, 0, interfaceSrcTexture->d3d, 0, toDXGI(interfaceDstTexture->desc.format));
          resetSamplePositions();
-@@ -2482,6 +2570,10 @@ namespace plume {
+@@ -2490,6 +2570,10 @@ namespace plume {
  
          const D3D12Texture *interfaceDstTexture = static_cast<const D3D12Texture *>(dstTexture);
          const D3D12Texture *interfaceSrcTexture = static_cast<const D3D12Texture *>(srcTexture);
@@ -619,7 +618,7 @@ index b12f634..d5d7457 100644
          D3D12_RECT rect;
          if (srcRect != nullptr) {
              rect.left = srcRect->left;
-@@ -2505,6 +2597,9 @@ namespace plume {
+@@ -2513,6 +2597,9 @@ namespace plume {
          
          const D3D12Buffer *interfaceScratchBuffer = static_cast<const D3D12Buffer *>(scratchBuffer.ref);
          assert((interfaceScratchBuffer->desc.flags & RenderBufferFlag::ACCELERATION_STRUCTURE_SCRATCH) && "Scratch buffer must be allowed.");
@@ -629,7 +628,7 @@ index b12f634..d5d7457 100644
  
          D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc = {};
          buildDesc.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-@@ -2532,6 +2627,9 @@ namespace plume {
+@@ -2540,6 +2627,9 @@ namespace plume {
  
          const D3D12Buffer *interfaceInstancesBuffer = static_cast<const D3D12Buffer *>(instancesBuffer.ref);
          assert((interfaceInstancesBuffer->desc.flags & RenderBufferFlag::ACCELERATION_STRUCTURE_INPUT) && "Acceleration structure input must be allowed.");
@@ -639,7 +638,7 @@ index b12f634..d5d7457 100644
  
          D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc = {};
          buildDesc.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-@@ -2547,6 +2645,10 @@ namespace plume {
+@@ -2555,6 +2645,10 @@ namespace plume {
  
      void D3D12CommandList::discardTexture(const RenderTexture* texture) {
          const D3D12Texture* interfaceTexture = static_cast<const D3D12Texture*>(texture);
@@ -650,7 +649,7 @@ index b12f634..d5d7457 100644
          d3d->DiscardResource(interfaceTexture->d3d, nullptr);
      }
  
-@@ -2559,6 +2661,10 @@ namespace plume {
+@@ -2567,6 +2661,10 @@ namespace plume {
  
          const D3D12QueryPool *interfaceQueryPool = static_cast<const D3D12QueryPool *>(queryPool);
          const D3D12Buffer *readbackBuffer = static_cast<const D3D12Buffer *>(interfaceQueryPool->readbackBuffer.get());
@@ -661,7 +660,7 @@ index b12f634..d5d7457 100644
          d3d->EndQuery(interfaceQueryPool->d3d, D3D12_QUERY_TYPE_TIMESTAMP, queryIndex);
          d3d->ResolveQueryData(interfaceQueryPool->d3d, D3D12_QUERY_TYPE_TIMESTAMP, queryIndex, 1, readbackBuffer->d3d, queryIndex * sizeof(uint64_t));
      }
-@@ -2608,7 +2714,17 @@ namespace plume {
+@@ -2616,7 +2714,17 @@ namespace plume {
      }
      
      void D3D12CommandList::setSamplePositions(const RenderTexture *texture) {
@@ -680,7 +679,7 @@ index b12f634..d5d7457 100644
  
          const D3D12Texture *interfaceTexture = static_cast<const D3D12Texture *>(texture);
          if (interfaceTexture->desc.multisampling.sampleLocationsEnabled) {
-@@ -2668,7 +2784,11 @@ namespace plume {
+@@ -2676,7 +2784,11 @@ namespace plume {
      void D3D12CommandList::setRootDescriptor(const D3D12PipelineLayout* activePipelineLayout, RenderBufferReference bufferReference, uint32_t rootDescriptorIndex, bool setCompute) {
          assert(rootDescriptorIndex < activePipelineLayout->rootDescriptorRootIndicesAndTypes.size());
  
@@ -693,7 +692,7 @@ index b12f634..d5d7457 100644
          const auto& [rootParamIndex, type] = activePipelineLayout->rootDescriptorRootIndicesAndTypes[rootDescriptorIndex];
  
          if (setCompute) {
-@@ -2847,7 +2967,11 @@ namespace plume {
+@@ -2855,7 +2967,11 @@ namespace plume {
          if (signalFence != nullptr) {
              D3D12CommandFence *interfaceFence = static_cast<D3D12CommandFence *>(signalFence);
              d3d->Signal(interfaceFence->d3d, interfaceFence->fenceValue);
@@ -706,7 +705,7 @@ index b12f634..d5d7457 100644
              interfaceFence->fenceValue++;
          }
      }
-@@ -2855,8 +2979,10 @@ namespace plume {
+@@ -2863,8 +2979,10 @@ namespace plume {
      void D3D12CommandQueue::waitForCommandFence(RenderCommandFence *fence) {
          assert(fence != nullptr);
  
@@ -718,7 +717,7 @@ index b12f634..d5d7457 100644
      }
  
      // D3D12Buffer
-@@ -2901,7 +3027,8 @@ namespace plume {
+@@ -2909,7 +3027,8 @@ namespace plume {
          allocationDesc.HeapType = toD3D12(desc.heapType);
          allocationDesc.CustomPool = (pool != nullptr) ? pool->d3d : nullptr;
  
@@ -728,7 +727,7 @@ index b12f634..d5d7457 100644
          if (FAILED(res)) {
              fprintf(stderr, "CreateResource failed with error code 0x%lX.\n", res);
              return;
-@@ -2927,6 +3054,12 @@ namespace plume {
+@@ -2935,6 +3054,12 @@ namespace plume {
              range.End = readRange->end;
          }
  
@@ -739,20 +738,9 @@ index b12f634..d5d7457 100644
 +        }
 +
          void *outputData = nullptr;
-         const HRESULT res = d3d->Map(subresource, (readRange != nullptr) ? &range : nullptr, &outputData);
+         const HRESULT res = (d3d != nullptr) ? d3d->Map(subresource, (readRange != nullptr) ? &range : nullptr, &outputData) : DXGI_ERROR_DEVICE_REMOVED;
          if (SUCCEEDED(res) && (outputData != nullptr)) {
-@@ -2949,6 +3082,10 @@ namespace plume {
-             range.End = writtenRange->end;
-         }
- 
-+        if (d3d == nullptr) {
-+            return;
-+        }
-+
-         d3d->Unmap(subresource, (writtenRange != nullptr) ? &range : nullptr);
-     }
- 
-@@ -2962,7 +3099,7 @@ namespace plume {
+@@ -2974,7 +3099,7 @@ namespace plume {
  
      uint64_t D3D12Buffer::getDeviceAddress() const {
          assert((desc.flags & RenderBufferFlag::DEVICE_ADDRESSABLE) != 0 && "Buffer must have been created with GPU_ADDRESSABLE flag.");
@@ -761,7 +749,7 @@ index b12f634..d5d7457 100644
      }
  
      // D3D12BufferFormattedView
-@@ -3032,7 +3169,7 @@ namespace plume {
+@@ -3044,7 +3169,7 @@ namespace plume {
              memcpy(optimizedClearValue.Color, desc.optimizedClearValue->color.rgba, sizeof(optimizedClearValue.Color));
          }
  
@@ -770,7 +758,7 @@ index b12f634..d5d7457 100644
          if (FAILED(res)) {
              fprintf(stderr, "CreateResource failed with error code 0x%lX.\n", res);
              return;
-@@ -3835,6 +3972,16 @@ namespace plume {
+@@ -3847,6 +3972,16 @@ namespace plume {
                  continue;
              }
  
@@ -787,7 +775,7 @@ index b12f634..d5d7457 100644
              // Determine the shader model supported by the device.
  #       if SM_5_1_SUPPORTED
              const D3D_SHADER_MODEL supportedShaderModels[] = { D3D_SHADER_MODEL_6_0, D3D_SHADER_MODEL_5_1 };
-@@ -4085,7 +4232,7 @@ namespace plume {
+@@ -4097,7 +4232,7 @@ namespace plume {
  
          // Create a command queue only for retrieving the timestamp frequency. Delete it immediately afterwards.
          std::unique_ptr<D3D12CommandQueue> timestampCommandQueue = std::make_unique<D3D12CommandQueue>(this, RenderCommandListType::DIRECT);
@@ -796,7 +784,7 @@ index b12f634..d5d7457 100644
          if (FAILED(res)) {
              fprintf(stderr, "GetTimestampFrequency failed with error code 0x%lX. Timestamps will be inaccurate.\n", res);
          }
-@@ -4115,8 +4262,21 @@ namespace plume {
+@@ -4127,8 +4262,21 @@ namespace plume {
      D3D12Device::~D3D12Device() {
          viewHeapAllocator.reset();
          samplerHeapAllocator.reset();
@@ -818,7 +806,7 @@ index b12f634..d5d7457 100644
          release();
      }
  
-@@ -4216,8 +4376,8 @@ namespace plume {
+@@ -4228,8 +4376,8 @@ namespace plume {
              geometryDesc.Triangles.VertexFormat = toDXGI(mesh.vertexFormat);
              geometryDesc.Triangles.IndexCount = mesh.indexCount;
              geometryDesc.Triangles.VertexCount = mesh.vertexCount;
@@ -829,7 +817,7 @@ index b12f634..d5d7457 100644
              geometryDesc.Triangles.VertexBuffer.StrideInBytes = mesh.vertexStride;
          }
  
-@@ -4256,7 +4416,7 @@ namespace plume {
+@@ -4268,7 +4416,7 @@ namespace plume {
              instanceDesc.InstanceMask = instance.instanceMask;
              instanceDesc.InstanceContributionToHitGroupIndex = instance.instanceContributionToHitGroupIndex;
              instanceDesc.Flags = instance.cullDisable ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
@@ -838,7 +826,7 @@ index b12f634..d5d7457 100644
              memcpy(instanceDesc.Transform, instance.transform.m, sizeof(instanceDesc.Transform));
          }
  
-@@ -4381,7 +4541,11 @@ namespace plume {
+@@ -4393,7 +4541,11 @@ namespace plume {
  
      void D3D12Device::release() {
          if (d3d != nullptr) {
@@ -851,7 +839,7 @@ index b12f634..d5d7457 100644
              d3d = nullptr;
          }
  
-@@ -4395,8 +4559,43 @@ namespace plume {
+@@ -4407,8 +4559,43 @@ namespace plume {
          return d3d != nullptr;
      }
  
@@ -978,7 +966,7 @@ index 990a947..04f9c7a 100644
  
      struct RenderInterface {
 diff --git a/plume_render_interface_types.h b/plume_render_interface_types.h
-index dc6e9f3..7627a86 100644
+index 0410331..edb2cf9 100644
 --- a/plume_render_interface_types.h
 +++ b/plume_render_interface_types.h
 @@ -39,6 +39,9 @@ namespace plume {
@@ -1012,9 +1000,9 @@ index dc6e9f3..7627a86 100644
      };
  
      struct RenderRaytracingPipelineLibrarySymbol {
-@@ -1834,10 +1842,23 @@ namespace plume {
-         // Block compressed (BC1 to BC7) sampled textures.
-         bool textureCompressionBC = false;
+@@ -1837,10 +1845,23 @@ namespace plume {
+         // Blend factors from a second pixel shader output (SRC1). Missing on every Mali GPU.
+         bool dualSrcBlend = true;
  
 +        // Blending with a pixel shader's second output (SRC1). Every backend has it but WebGPU, where it's an optional feature.
 +        bool dualSourceBlending = true;
@@ -1037,7 +1025,7 @@ index dc6e9f3..7627a86 100644
          uint64_t maxTextureSize = 0;
  
 diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
-index 704b355..9d05371 100644
+index b999d77..eac64cd 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
 @@ -928,6 +928,10 @@ namespace plume {

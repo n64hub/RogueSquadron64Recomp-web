@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f10227b..33624d0 100644
+index dc1e1b7..c57134d 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -10,7 +10,44 @@ endif()
@@ -351,7 +351,7 @@ index f10227b..33624d0 100644
  # Add common libraries.
  target_link_libraries(rt64 re-spirv)
  if (NOT ANDROID AND NOT EMSCRIPTEN)
-@@ -640,14 +871,148 @@ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/
+@@ -640,25 +871,159 @@ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/
  build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING")
  build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR")
  build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlatMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING")
@@ -360,12 +360,34 @@ index f10227b..33624d0 100644
 -build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4")
 -build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4")
 -build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsFlatMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4")
+-# Vulkan GPUs without dual source blending (every Mali) blend with the color output's alpha instead (UsesSingleSourceBlend).
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSDynamicSingle.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSDynamicMSSingle.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantMSSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantFlatSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantFlatMSSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsMSSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsFlatSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4" "-D NO_DUAL_SRC_BLEND")
+-build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsFlatMSSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4" "-D NO_DUAL_SRC_BLEND")
 +if (NOT RT64_WGSL)
 +    # D3D11 and GPUs with small per-stage texture limits (Raspberry Pi) bind each draw's tiles to 8 fixed slots instead of indexing the bindless texture cache.
 +    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlots.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4")
 +    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4")
 +    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4")
 +    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsFlatMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4")
++    # Vulkan GPUs without dual source blending (every Mali) blend with the color output's alpha instead (UsesSingleSourceBlend).
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSDynamicSingle.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSDynamicMSSingle.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantMSSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantFlatSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantFlatMSSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsMSSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D MULTISAMPLING" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsFlatSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4" "-D NO_DUAL_SRC_BLEND")
++    build_shader_spirv(rt64 "src/shaders/RasterPS.hlsl" "${DXC_PS_OPTS}" "src/shaders/RasterPSSpecConstantSlotsFlatMSSingle.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D MULTISAMPLING" "-D RT64_TEXTURE_SLOTS" "-D RT64_TMEM_SLOTS=4" "-D NO_DUAL_SRC_BLEND")
 +endif()
 +if (RT64_WGSL)
 +    # Dual-source blending is optional in WebGPU, so RasterPS also comes with it, for the devices that have it; the
@@ -505,7 +527,7 @@ index f10227b..33624d0 100644
  build_compute_shader(rt64 "src/shaders/FbChangesClearCS.hlsl")
  build_pixel_shader(  rt64 "src/shaders/FbChangesDrawColorPS.hlsl")
  build_pixel_shader(  rt64 "src/shaders/FbChangesDrawDepthPS.hlsl")
-@@ -692,10 +1057,13 @@ build_pixel_shader(  rt64 "src/shaders/RS64DepthResolvePS.hlsl" "src/shaders/RS6
+@@ -703,10 +1068,13 @@ build_pixel_shader(  rt64 "src/shaders/RS64DepthResolvePS.hlsl" "src/shaders/RS6
  build_vertex_shader( rt64 "src/shaders/RS64TerrainVS.hlsl")
  build_pixel_shader(  rt64 "src/shaders/RS64TerrainPS.hlsl")
  build_pixel_shader(  rt64 "src/shaders/RS64TerrainPS.hlsl" "src/shaders/RS64TerrainPSPacks.hlsl" "-D RS64_TERRAIN_PACKS")
@@ -1329,7 +1351,7 @@ index 6128623..ab0f68a 100644
      };
  };
 diff --git a/src/hle/rt64_application.cpp b/src/hle/rt64_application.cpp
-index d9d7a57..3405900 100644
+index 39cf040..8eaec4d 100644
 --- a/src/hle/rt64_application.cpp
 +++ b/src/hle/rt64_application.cpp
 @@ -19,6 +19,11 @@
@@ -7535,10 +7557,10 @@ index f770cb9..68c8bf4 100644
  
      void RDP::drawTexRect(int32_t ulx, int32_t uly, int32_t lrx, int32_t lry, uint8_t tile, int16_t uls, int16_t ult, int16_t dsdx, int16_t dtdy, bool flip) {
 diff --git a/src/hle/rt64_rsp.cpp b/src/hle/rt64_rsp.cpp
-index 40487fd..b525afa 100644
+index 9d87e76..06a2d5f 100644
 --- a/src/hle/rt64_rsp.cpp
 +++ b/src/hle/rt64_rsp.cpp
-@@ -1333,8 +1333,19 @@ namespace RT64 {
+@@ -1322,8 +1322,19 @@ namespace RT64 {
              if (polyN < 3) {
                  return true;
              }
@@ -7558,7 +7580,7 @@ index 40487fd..b525afa 100644
              for (int f = 1; f + 1 < polyN; f++) {
                  const uint32_t gg[3] = { poly[0], poly[f], poly[f + 1] };
                  for (int i = 0; i < 3; i++) {
-@@ -1351,7 +1362,7 @@ namespace RT64 {
+@@ -1340,7 +1351,7 @@ namespace RT64 {
                      visibleTri = (N.z >= 0.0f);
                  }
                  if (visibleTri && !scissorRect.isNull()) {
@@ -7567,7 +7589,7 @@ index 40487fd..b525afa 100644
                      FixedRect drawRect;
                      for (int i = 0; i < 3; i++) {
                          const hlslpp::float3 &v = fPosScreen[gg[i]];
-@@ -1480,24 +1491,92 @@ namespace RT64 {
+@@ -1469,24 +1480,92 @@ namespace RT64 {
              maxMatrix = std::max(maxMatrix, worldIndices[globalIndex]);
          }
  
@@ -7677,7 +7699,7 @@ index 40487fd..b525afa 100644
              const hlslpp::float3 U = posScreen[globalIndices[1]] - posScreen[globalIndices[0]];
              const hlslpp::float3 V = posScreen[globalIndices[2]] - posScreen[globalIndices[0]];
              const hlslpp::float3 N = hlslpp::cross(V, U);
-@@ -1505,24 +1584,66 @@ namespace RT64 {
+@@ -1494,24 +1573,66 @@ namespace RT64 {
          }
  
          const FixedRect &scissorRect = state->rdp->scissorRectStack[state->rdp->scissorStackSize - 1];
@@ -7758,7 +7780,7 @@ index 40487fd..b525afa 100644
              if (!drawRect.isNull()) {
                  fbPair.drawColorRect.merge(drawRect);
                  if (otherModeStack[otherModeStackSize - 1].zUpd()) {
-@@ -1665,12 +1786,21 @@ namespace RT64 {
+@@ -1654,12 +1775,21 @@ namespace RT64 {
      }
  
      void RSP::setGBI(GBI *gbi) {
@@ -7780,7 +7802,7 @@ index 40487fd..b525afa 100644
          cullBothMask = gbi->constants[F3DENUM::G_CULL_BOTH];
          cullFrontMask = gbi->constants[F3DENUM::G_CULL_FRONT];
          projMask = gbi->constants[F3DENUM::G_MTX_PROJECTION];
-@@ -1685,4 +1815,117 @@ namespace RT64 {
+@@ -1674,4 +1804,117 @@ namespace RT64 {
              this->NoN = NoN;
          }
      }
@@ -7899,7 +7921,7 @@ index 40487fd..b525afa 100644
 +#endif
  };
 diff --git a/src/hle/rt64_shared_queue_resources.h b/src/hle/rt64_shared_queue_resources.h
-index f1bdbb2..319fc6a 100644
+index b71bd1c..a99012f 100644
 --- a/src/hle/rt64_shared_queue_resources.h
 +++ b/src/hle/rt64_shared_queue_resources.h
 @@ -15,6 +15,7 @@
@@ -7949,7 +7971,7 @@ index f1bdbb2..319fc6a 100644
          UserConfiguration userConfig;
          EnhancementConfiguration enhancementConfig;
          EmulatorConfiguration emulatorConfig;
-@@ -82,6 +108,9 @@ namespace RT64 {
+@@ -83,6 +109,9 @@ namespace RT64 {
          // Workload to present state.
          uint32_t viOriginalRate = 0;
          std::vector<uint32_t> colorImageAddressVector;
@@ -7959,7 +7981,7 @@ index f1bdbb2..319fc6a 100644
          std::unordered_set<uint32_t> colorImageAddressSet;
          std::atomic<uint64_t> colorImageWorkloadId{ 0 };
          std::vector<std::unique_ptr<RenderTarget>> interpolatedColorTargets;
-@@ -100,6 +129,57 @@ namespace RT64 {
+@@ -101,6 +130,57 @@ namespace RT64 {
          std::mutex interpolatedMutex;
          std::condition_variable interpolatedCondition;
          std::mutex workloadMutex;
@@ -8017,7 +8039,7 @@ index f1bdbb2..319fc6a 100644
  
          void setSwapChainSize(uint32_t width, uint32_t height) {
              std::scoped_lock<std::mutex> configurationLock(configurationMutex);
-@@ -112,7 +192,7 @@ namespace RT64 {
+@@ -113,7 +193,7 @@ namespace RT64 {
  
          void setSwapChainRate(uint32_t rate) {
              std::scoped_lock<std::mutex> configurationLock(configurationMutex);
@@ -8027,7 +8049,7 @@ index f1bdbb2..319fc6a 100644
  
          void setUserConfig(const UserConfiguration &newUserConfig, bool discardFBs) {
 diff --git a/src/hle/rt64_state.cpp b/src/hle/rt64_state.cpp
-index 8a0cb4a..89b7dc8 100644
+index 075ac0c..75da12f 100644
 --- a/src/hle/rt64_state.cpp
 +++ b/src/hle/rt64_state.cpp
 @@ -15,6 +15,13 @@
@@ -8240,7 +8262,7 @@ index 8a0cb4a..89b7dc8 100644
          }
  
          rdramCheckPending = false;
-@@ -983,7 +1097,78 @@ namespace RT64 {
+@@ -1041,7 +1155,78 @@ namespace RT64 {
          }
      }
  
@@ -8319,7 +8341,7 @@ index 8a0cb4a..89b7dc8 100644
          auto loadOperation = [&](uint32_t loadOpIndex) {
              const auto &loadOp = workload.drawData.loadOperations[loadOpIndex];
  
-@@ -1015,6 +1200,9 @@ namespace RT64 {
+@@ -1073,6 +1258,9 @@ namespace RT64 {
                  }
                  else if (callTile.rawTMEM) {
                      callTile.tmemHashOrID = textureManager.uploadTMEM(this, callTile.loadTile, ext.textureCache, workload.submissionFrame, 0, RDP_TMEM_BYTES, callTile.sampleWidth, callTile.sampleHeight, callTile.tlut);
@@ -8329,7 +8351,7 @@ index 8a0cb4a..89b7dc8 100644
                  }
                  else {
                      callTile.tmemHashOrID = textureManager.uploadTexture(this, callTile.loadTile, ext.textureCache, workload.submissionFrame, callTile.sampleWidth, callTile.sampleHeight, callTile.tlut);
-@@ -1147,6 +1335,159 @@ namespace RT64 {
+@@ -1205,6 +1393,159 @@ namespace RT64 {
          }
      }
      
@@ -8489,7 +8511,7 @@ index 8a0cb4a..89b7dc8 100644
      void State::listProcessBegin() {
          dlCpuProfiler.start();
      }
-@@ -1239,6 +1580,7 @@ namespace RT64 {
+@@ -1297,6 +1638,7 @@ namespace RT64 {
      }
  
      void State::fullSync() {
@@ -8497,7 +8519,7 @@ index 8a0cb4a..89b7dc8 100644
          flush();
          submitFramebufferPair(FramebufferPair::FlushReason::ProcessDisplayListsEnd);
  
-@@ -1258,6 +1600,7 @@ namespace RT64 {
+@@ -1316,6 +1658,7 @@ namespace RT64 {
          // Copy the current state's extended parameters into the workload.
          workload.extended.ditherNoiseStrength = extended.ditherNoiseStrength;
          workload.extended.texcoordWrapPoint = extended.texcoordWrapPoint;
@@ -8505,7 +8527,7 @@ index 8a0cb4a..89b7dc8 100644
  
          auto emitTileWarning = [&](CommandWarning warning, size_t tileIndex) {
              warning.indexType = CommandWarning::IndexType::TileIndex;
-@@ -1271,6 +1614,7 @@ namespace RT64 {
+@@ -1329,6 +1672,7 @@ namespace RT64 {
          const bool skipColorRb = !ext.emulatorConfig->framebuffer.writeBack || rs64SkipColorReadback();
          const bool skipDepthRb = !ext.emulatorConfig->framebuffer.writeBack || rs64SkipDepthReadback();
          const bool nativeDraws = renderToRDRAM && !(skipColorRb && skipDepthRb && rs64SkipNativeRender());
@@ -8513,7 +8535,7 @@ index 8a0cb4a..89b7dc8 100644
          const bool warningsEnabled = ext.userConfig->developerMode;
          const bool linearFiltering = !ext.userConfig->threePointFiltering;
          const size_t callTileCount = workload.drawData.callTiles.size();
-@@ -1297,6 +1641,36 @@ namespace RT64 {
+@@ -1355,6 +1699,36 @@ namespace RT64 {
  
              }
  
@@ -8550,7 +8572,7 @@ index 8a0cb4a..89b7dc8 100644
              // The rest of the validation doesn't apply to tiles that aren't GPU copies or sampling TMEM directly.
              if (!callTile.tileCopyUsed && !callTile.rawTMEM) {
                  continue;
-@@ -1366,6 +1740,16 @@ namespace RT64 {
+@@ -1424,6 +1798,16 @@ namespace RT64 {
                  const bool insufficientHeight = (maxTexcoord.y > callTile.tileCopyHeight);
                  if (insufficientWidth || insufficientHeight) {
                      callTile.tileCopyUsed = false;
@@ -8567,7 +8589,7 @@ index 8a0cb4a..89b7dc8 100644
                  }
                  else {
                      callTile.rawTMEM = false;
-@@ -1394,6 +1778,7 @@ namespace RT64 {
+@@ -1452,6 +1836,7 @@ namespace RT64 {
          // Fill out all the rendering data for the framebuffer pairs that will be uploaded.
          const UserConfiguration::Upscale2D upscale2D = ext.userConfig->upscale2D;
          const bool scaleLOD = ext.enhancementConfig->textureLOD.scale;
@@ -8575,7 +8597,7 @@ index 8a0cb4a..89b7dc8 100644
          const bool usesHDR = ext.shaderLibrary->usesHDR;
          const std::vector<uint32_t> &faceIndices = workload.drawData.faceIndices;
          uint32_t faceIndex = uint32_t(workload.drawRanges.faceIndices.first);
-@@ -1427,6 +1812,10 @@ namespace RT64 {
+@@ -1485,6 +1870,10 @@ namespace RT64 {
  
                      shaderDesc.colorCombiner = callDesc.colorCombiner;
                      shaderDesc.otherMode = callDesc.otherMode;
@@ -8586,7 +8608,7 @@ index 8a0cb4a..89b7dc8 100644
                      shaderDesc.flags = {};
  
                      // Check if the blender uses a standard fog cycle. We override it and indicate it on
-@@ -1450,7 +1839,7 @@ namespace RT64 {
+@@ -1508,7 +1897,7 @@ namespace RT64 {
                      const bool oneCycleHardwareBug = (callDesc.otherMode.cycleType() == G_CYC_1CYCLE);
                      auto &flags = shaderDesc.flags;
                      flags.rect = (proj.type == Projection::Type::Rectangle);
@@ -8595,7 +8617,7 @@ index 8a0cb4a..89b7dc8 100644
                      flags.usesTexture0 = callDesc.colorCombiner.usesTexture(callDesc.otherMode, 0, oneCycleHardwareBug);
                      flags.usesTexture1 = callDesc.colorCombiner.usesTexture(callDesc.otherMode, 1, oneCycleHardwareBug);
                      flags.blenderApproximation = static_cast<unsigned>(blenderEmuReqs.approximateEmulation);
-@@ -1572,7 +1961,8 @@ namespace RT64 {
+@@ -1630,7 +2019,8 @@ namespace RT64 {
  
                      // Submit the shader to the cache so compilation can start right away.
                      // Ignore any calls that use fill type, as they're emulated without using a shader.
@@ -8605,7 +8627,7 @@ index 8a0cb4a..89b7dc8 100644
                          ext.rasterShaderCache->submit(shaderDesc);
                      }
  
-@@ -1583,7 +1973,23 @@ namespace RT64 {
+@@ -1641,7 +2031,23 @@ namespace RT64 {
                      renderParams.omH = shaderDesc.otherMode.H;
                      renderParams.flags = shaderDesc.flags;
  
@@ -8630,7 +8652,7 @@ index 8a0cb4a..89b7dc8 100644
                      workload.drawData.renderParams.emplace_back(renderParams);
                  }
              }
-@@ -1728,6 +2134,10 @@ namespace RT64 {
+@@ -1787,6 +2193,10 @@ namespace RT64 {
                      if (ext.createdGraphicsAPI == UserConfiguration::GraphicsAPI::D3D11) {
                          framebufferManager.matchTargetSizes(ext.framebufferGraphicsWorker, colorDepthPairs, resizedTargets);
                      }
@@ -8641,7 +8663,7 @@ index 8a0cb4a..89b7dc8 100644
                  }
  
                  for (RenderTarget *renderTarget : resizedTargets) {
-@@ -1738,6 +2148,40 @@ namespace RT64 {
+@@ -1797,6 +2207,40 @@ namespace RT64 {
              };
  
              auto renderAndSynchronize = [&](uint32_t maxFramebufferPair) {
@@ -8682,7 +8704,7 @@ index 8a0cb4a..89b7dc8 100644
                  // Preprocess all the framebuffer operations.
                  uint32_t pairCursor = framebufferPairCursor;
                  while (pairCursor < maxFramebufferPair) {
-@@ -1754,7 +2198,12 @@ namespace RT64 {
+@@ -1813,7 +2257,12 @@ namespace RT64 {
                  while (nativeDraws && (pairCursor < maxFramebufferPair)) {
                      const FramebufferPair &fbPair = workload.fbPairs[pairCursor];
                      if (getTargetsFromPair(pairCursor)) {
@@ -8696,7 +8718,7 @@ index 8a0cb4a..89b7dc8 100644
                          FramebufferRenderer::DrawParams drawParams;
                          drawParams.worker = ext.framebufferGraphicsWorker;
                          drawParams.fbStorage = &fbStorage;
-@@ -1822,7 +2271,7 @@ namespace RT64 {
+@@ -1881,7 +2330,7 @@ namespace RT64 {
                  }
  
                  // Record all setup previous to drawing any of the recorded framebuffers.
@@ -8705,7 +8727,7 @@ index 8a0cb4a..89b7dc8 100644
                  framebufferRenderer->rs64EmissiveEpoch = workload.presentId + 1;
                  framebufferRenderer->recordSetup(ext.framebufferGraphicsWorker, bufferUploaders, queuedProcessor, nullptr, &workload.outputBuffers, false);
  
-@@ -1862,7 +2311,7 @@ namespace RT64 {
+@@ -1921,7 +2370,7 @@ namespace RT64 {
                              uint32_t readRowCount = colorFb->height - colorFb->readHeight;
                              uint32_t readFbBytes = readRowBytes * readRowCount;
                              uint32_t storageAddress = colorImg.address + readRowBytes * colorFb->readHeight;
@@ -8714,7 +8736,7 @@ index 8a0cb4a..89b7dc8 100644
                              FramebufferChange *colorFbChange = colorFb->readChangeFromStorage(ext.framebufferGraphicsWorker, workload.fbStorage, scratchFbChangePool, Framebuffer::Type::Color,
                                  colorImg.fmt, pairCursor, colorFb->readHeight, readRowCount, ext.shaderLibrary);
  
-@@ -1906,7 +2355,7 @@ namespace RT64 {
+@@ -1965,7 +2414,7 @@ namespace RT64 {
                                  uint32_t readRowCount = depthFb->height - depthFb->readHeight;
                                  uint32_t readFbBytes = readRowBytes * readRowCount;
                                  uint32_t storageAddress = depthImg.address + readRowBytes * depthFb->readHeight;
@@ -8723,7 +8745,7 @@ index 8a0cb4a..89b7dc8 100644
                                  FramebufferChange *depthFbChange = depthFb->readChangeFromStorage(ext.framebufferGraphicsWorker, workload.fbStorage, scratchFbChangePool, Framebuffer::Type::Depth,
                                      G_IM_FMT_DEPTH, pairCursor, depthFb->readHeight, readRowCount, ext.shaderLibrary);
  
-@@ -1934,7 +2383,7 @@ namespace RT64 {
+@@ -1993,7 +2442,7 @@ namespace RT64 {
                          }
  
                          // Copy results from render targets back to RAM.
@@ -8732,7 +8754,7 @@ index 8a0cb4a..89b7dc8 100644
                              colorFb->copyRenderTargetToNative(ext.framebufferGraphicsWorker, colorTarget, colorWriteWidth, colorRowStart, colorRowEnd, colorImg.fmt, ditherRandomSeed++, ext.shaderLibrary);
                          }
  
-@@ -1961,17 +2410,29 @@ namespace RT64 {
+@@ -2020,17 +2469,29 @@ namespace RT64 {
                      rs64_gfx_complete_early();
                  }
  
@@ -8765,7 +8787,7 @@ index 8a0cb4a..89b7dc8 100644
                              if (rs64LogTransition() && (colorFb->siz == G_IM_SIZ_16b)) {
                                  const uint8_t *wbRAM = writeBackRDRAM ? writeBackRDRAM : RDRAM;
                                  const int whitePct = rs64WhitePercent(wbRAM, colorFb->addressStart, colorFb->width, colorFb->height);
-@@ -1993,13 +2454,19 @@ namespace RT64 {
+@@ -2052,13 +2513,19 @@ namespace RT64 {
                              if (seenD.insert(key).second) { fprintf(stderr, "[wb] depth addr=0x%06X width=%u rows=%u..%u" "\n", depthFb->addressStart, depthWriteWidth, depthRowStart, std::min(depthRowEnd, depthFb->height)); fflush(stderr); }
                          }
                          if (!skipDepthRb && (depthWriteWidth > 0) && rs64WritebackAllowed(depthFb->addressStart)) {
@@ -8786,7 +8808,7 @@ index 8a0cb4a..89b7dc8 100644
                  framebufferPairCursor = maxFramebufferPair;
              };
  
-@@ -2022,8 +2489,10 @@ namespace RT64 {
+@@ -2081,8 +2548,10 @@ namespace RT64 {
                          colorFb->readHeight = 0;
                      }
  
@@ -8798,7 +8820,7 @@ index 8a0cb4a..89b7dc8 100644
                          if (dummyDepthTarget == nullptr) {
                              dummyDepthTarget = std::make_unique<RenderTarget>(0, Framebuffer::Type::Depth, renderTargetManager.multisampling, renderTargetManager.usesHDR);
                              dummyDepthTarget->setupDepth(ext.framebufferGraphicsWorker, rtWidth, rtHeight);
-@@ -2034,6 +2503,7 @@ namespace RT64 {
+@@ -2093,6 +2562,7 @@ namespace RT64 {
                          }
  
                          colorDepthPairs.emplace_back(colorTarget, dummyDepthTarget.get());
@@ -8806,7 +8828,7 @@ index 8a0cb4a..89b7dc8 100644
                      }
                      // Resize the depth target if necessary.
                      else if (depthTarget != nullptr) {
-@@ -2074,8 +2544,32 @@ namespace RT64 {
+@@ -2133,8 +2603,32 @@ namespace RT64 {
                  fullSyncFramebufferPairTiles(workload, fbPair, loadOpCursor, rdpTileCursor);
              }
  
@@ -8839,7 +8861,7 @@ index 8a0cb4a..89b7dc8 100644
          }
          else {
              // Process all tiles.
-@@ -2083,6 +2577,13 @@ namespace RT64 {
+@@ -2142,6 +2636,13 @@ namespace RT64 {
                  fullSyncFramebufferPairTiles(workload, workload.fbPairs[f], loadOpCursor, rdpTileCursor);
              }
  
@@ -8853,7 +8875,7 @@ index 8a0cb4a..89b7dc8 100644
              // Do not render anything, just wait for the data to be uploaded.
              finishRDRAMUpload();
              ext.framebufferGraphicsWorker->commandList->begin();
-@@ -2109,17 +2610,55 @@ namespace RT64 {
+@@ -2168,17 +2669,55 @@ namespace RT64 {
              textureManager.removeHashes(evictedTextureHashes);
          }
  
@@ -8910,7 +8932,7 @@ index 8a0cb4a..89b7dc8 100644
  
  #   if SCRIPT_ENABLED
          // Notify the current script the frame is about to end and should be processed.
-@@ -2346,7 +2885,7 @@ namespace RT64 {
+@@ -2405,7 +2944,7 @@ namespace RT64 {
  
                  for (size_t h = 0; (h < viHistory.history.size()) && !viPresented; h++) {
                      const VIHistory::Present &entry = viHistory.history[h];
@@ -8919,7 +8941,7 @@ index 8a0cb4a..89b7dc8 100644
                      const hlslpp::uint2 fbSize = entry.vi.fbSize();
                      const uint8_t fbSiz = entry.vi.fbSiz();
                      if ((colorImg.address == fbAddress) &&
-@@ -2365,6 +2904,12 @@ namespace RT64 {
+@@ -2424,6 +2963,12 @@ namespace RT64 {
          Workload &nextWorkload = ext.workloadQueue->workloads[workloadCursor];
          nextWorkload.begin(workloadCounter++);
  
@@ -8932,7 +8954,7 @@ index 8a0cb4a..89b7dc8 100644
          // Indicate on the framebuffer manager that all tile copies are free to be used again.
          framebufferManager.clearUsedTileCopies();
  
-@@ -2385,6 +2930,10 @@ namespace RT64 {
+@@ -2444,6 +2989,10 @@ namespace RT64 {
              viTickCounter++;
          }
  
@@ -8943,7 +8965,7 @@ index 8a0cb4a..89b7dc8 100644
          // If the debugger has paused the plugin, keep submitting the last workload and screen VI for rendering and a present event.
          if (debuggerInspector.paused && !fromEarlyPresent) {
              if (ext.userConfig->developerMode) {
-@@ -2421,18 +2970,36 @@ namespace RT64 {
+@@ -2480,18 +3029,36 @@ namespace RT64 {
          const hlslpp::uint2 screenFbSize = newVI.fbSize();
          const uint8_t screenFbSiz = newVI.fbSiz();
          const bool viVisible = newVI.visible();
@@ -8982,7 +9004,7 @@ index 8a0cb4a..89b7dc8 100644
              }
              else if (viVisible) {
                  lastScreenFactorCounter++;
-@@ -2447,11 +3014,12 @@ namespace RT64 {
+@@ -2506,11 +3073,12 @@ namespace RT64 {
          screenCpuProfiler.start();
          bool fbChangesMade = false;
          bool screenChangesMade = false;
@@ -8996,7 +9018,7 @@ index 8a0cb4a..89b7dc8 100644
              if (screenFb != nullptr) {
                  // Check compatibility of the high resolution framebuffer with the VI first.
                  // Ensure both the siz and width are the same.
-@@ -2459,6 +3027,7 @@ namespace RT64 {
+@@ -2518,6 +3086,7 @@ namespace RT64 {
                      const uint8_t *fbRAM = &RDRAM[screenFb->addressStart];
                      uint64_t currentHash = XXH3_64bits(fbRAM, screenFb->RAMBytes);
                      if (currentHash != screenFb->RAMHash) {
@@ -9004,7 +9026,7 @@ index 8a0cb4a..89b7dc8 100644
                          {
                              finishRDRAMUpload();
                              RenderWorkerExecution workerExecution(worker);
-@@ -2475,12 +3044,16 @@ namespace RT64 {
+@@ -2534,12 +3103,16 @@ namespace RT64 {
                          // Only update the hash if it's not a discard.
                          if (present.fbOperations.front().type == FramebufferOperation::Type::WriteChanges) {
                              screenFb->RAMHash = currentHash;
@@ -9021,7 +9043,7 @@ index 8a0cb4a..89b7dc8 100644
                  }
                  else {
                      screenFb = nullptr;
-@@ -2494,6 +3067,15 @@ namespace RT64 {
+@@ -2553,6 +3126,15 @@ namespace RT64 {
                  memcpy(present.storage.data(), &RDRAM[screenFbAddress], screenFbBytes);
                  uint64_t newScreenHash = XXH3_64bits(present.storage.data(), screenFbBytes);
                  screenChangesMade = (newScreenHash != lastScreenHash);
@@ -9037,7 +9059,7 @@ index 8a0cb4a..89b7dc8 100644
                  lastScreenHash = newScreenHash;
              }
          }
-@@ -2501,9 +3083,18 @@ namespace RT64 {
+@@ -2560,9 +3142,18 @@ namespace RT64 {
          // We only push a new present event to the timeline when it's necessary.
          if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade) {
              // Push a new renderer event to the timeline for presenting this VI.
@@ -9057,7 +9079,7 @@ index 8a0cb4a..89b7dc8 100644
  
              // This presentation originates from screen changes being made manually by the CPU
              // or the game somehow not doing some form of buffering (instant input romhacks).
-@@ -2522,6 +3113,9 @@ namespace RT64 {
+@@ -2581,6 +3172,9 @@ namespace RT64 {
          renderTargetManager.destroyAll();
          renderTargetManager.setMultisampling(multisampling);
          dummyDepthTarget.reset();
@@ -9067,7 +9089,7 @@ index 8a0cb4a..89b7dc8 100644
          framebufferRenderer->updateMultisampling();
          updateRenderFlagSampleCount();
      }
-@@ -2837,6 +3431,7 @@ namespace RT64 {
+@@ -2896,6 +3490,7 @@ namespace RT64 {
                      ImGui::Text("Textures");
                      ImGui::Indent();
                      enhanceConfigChanged = ImGui::Checkbox("Scale LOD", &enhancementConfig.textureLOD.scale) || enhanceConfigChanged;
@@ -9075,7 +9097,7 @@ index 8a0cb4a..89b7dc8 100644
                      ImGui::Unindent();
  
                      ImGui::EndTabItem();
-@@ -3287,12 +3882,106 @@ namespace RT64 {
+@@ -3346,12 +3941,106 @@ namespace RT64 {
          workload.debuggerCamera = debuggerInspector.camera;
          workload.debuggerRenderer = debuggerInspector.renderer;
          workload.paused = paused;
@@ -9182,7 +9204,7 @@ index 8a0cb4a..89b7dc8 100644
          present.debuggerFramebuffer.address = debuggerInspector.renderer.framebufferAddress;
          present.debuggerFramebuffer.view = (debuggerInspector.renderer.framebufferIndex >= 0);
      }
-@@ -3351,6 +4040,25 @@ namespace RT64 {
+@@ -3410,6 +4099,25 @@ namespace RT64 {
          extended.renderToRAM = renderToRAM;
      }
  
@@ -9209,7 +9231,7 @@ index 8a0cb4a..89b7dc8 100644
          extended.ditherNoiseStrength = noiseStrength;
      }
 diff --git a/src/hle/rt64_state.h b/src/hle/rt64_state.h
-index 294b370..00387aa 100644
+index 1b154c0..8570060 100644
 --- a/src/hle/rt64_state.h
 +++ b/src/hle/rt64_state.h
 @@ -4,6 +4,8 @@
@@ -9326,7 +9348,7 @@ index 294b370..00387aa 100644
          void fullSync();
          void finishRDRAMUpload();
          void rs64CallTextureAverage(Workload &workload, uint32_t callIndex);
-@@ -178,6 +243,7 @@ namespace RT64 {
+@@ -179,6 +244,7 @@ namespace RT64 {
          DisplayList *popReturnAddress();
          void setRefreshRate(uint16_t refreshRate);
          void setRenderToRAM(uint8_t renderToRAM);
@@ -9484,7 +9506,7 @@ index 9aac046..e5d6735 100644
          void resetDrawDataRanges();
          void resetRSPOutputBuffers();
 diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
-index ba96d39..483f7d9 100644
+index cda98bc..b927f6f 100644
 --- a/src/hle/rt64_workload_queue.cpp
 +++ b/src/hle/rt64_workload_queue.cpp
 @@ -17,6 +17,13 @@
@@ -9807,9 +9829,9 @@ index ba96d39..483f7d9 100644
          framebufferRenderer->updateMultisampling();
      }
  
-@@ -414,6 +683,12 @@ namespace RT64 {
-         // Store the rate that was chosen for the configuration.
-         ext.sharedResources->targetRate = workloadConfig.targetRate;
+@@ -424,6 +693,12 @@ namespace RT64 {
+ 
+         const bool discardTargets = ext.sharedResources->fbConfigChanged || releaseNow;
  
 +        // A lower rate the present queue paces the frames to while the GPU can't keep up with this one (PresentQueue::pace()).
 +        const uint32_t pacedRate = ext.sharedResources->pacedRate;
@@ -9820,7 +9842,7 @@ index ba96d39..483f7d9 100644
  #   if RT_ENABLED
          workloadConfig.raytracingEnabled = rtEnabled;
  
-@@ -435,10 +710,28 @@ namespace RT64 {
+@@ -445,10 +720,28 @@ namespace RT64 {
              {
                  // Wait until the other queue has stopped using the interpolated color targets.
                  std::unique_lock<std::mutex> interpolatedLock(ext.sharedResources->interpolatedMutex);
@@ -9849,7 +9871,7 @@ index ba96d39..483f7d9 100644
              }
  
              std::scoped_lock<std::mutex> managerLock(ext.sharedResources->managerMutex);
-@@ -469,7 +762,7 @@ namespace RT64 {
+@@ -480,7 +773,7 @@ namespace RT64 {
      
      void WorkloadQueue::threadRenderFrame(GameFrame &curFrame, const GameFrame &prevFrame, const WorkloadConfiguration &workloadConfig,
          const DebuggerRenderer &debuggerRenderer, const DebuggerCamera &debuggerCamera, float curFrameWeight, float prevFrameWeight,
@@ -9858,7 +9880,7 @@ index ba96d39..483f7d9 100644
          uint32_t overrideTargetModifier, bool uploadVelocity, bool uploadExtras, bool interpolateTiles, bool interpolateLookAts,
          const rs64vr::EyeViews *eyeViews, int eye)
      {
-@@ -481,6 +774,13 @@ namespace RT64 {
+@@ -492,6 +785,13 @@ namespace RT64 {
  
          rendererCPUProfiler.start();
  
@@ -9872,7 +9894,7 @@ index ba96d39..483f7d9 100644
          const bool aspectRatioAdjustment = (abs(workloadConfig.aspectRatioScale - 1.0f) > 1e-6f);
          const bool processProjections = aspectRatioAdjustment || prevFrame.matched || curFrame.isDebuggerCameraEnabled(*this) || (rs64_vr_active() != 0) || (rs64_mod_camera_view_on() != 0);
          bool uploadProjections = false;
-@@ -573,6 +873,9 @@ namespace RT64 {
+@@ -584,6 +884,9 @@ namespace RT64 {
                  rspParams.outputBuffers = &workload.outputBuffers;
                  rspParams.prevFrameWeight = prevFrameWeight;
                  rspParams.curFrameWeight = curFrameWeight;
@@ -9882,7 +9904,7 @@ index ba96d39..483f7d9 100644
                  rspProcessor->process(rspParams);
              }
  
-@@ -588,6 +891,9 @@ namespace RT64 {
+@@ -599,6 +902,9 @@ namespace RT64 {
                  vertexParams.outputBuffers = &workload.outputBuffers;
                  vertexParams.curFrameWeight = curFrameWeight;
                  vertexParams.prevFrameWeight = prevFrameWeight;
@@ -9892,7 +9914,7 @@ index ba96d39..483f7d9 100644
                  vertexProcessor->process(vertexParams);
              }
  
-@@ -615,6 +921,47 @@ namespace RT64 {
+@@ -626,6 +932,47 @@ namespace RT64 {
                      nativeColorWidth = colorImg.width;
                      nativeColorHeight = fbPair.drawColorRect.bottom(true);
  
@@ -9940,7 +9962,7 @@ index ba96d39..483f7d9 100644
                      // When the target is much bigger than the reference height, we reduce the resolution scaling (but clamped to 1.0).
                      const uint32_t heightThreshold = (workload.viFbSize[1] > 0) ? ((workload.viFbSize[1] * 3) / 2) : 360;
                      uint32_t downsampleMultiplier = workloadConfig.downsampleMultiplier;
-@@ -758,8 +1105,10 @@ namespace RT64 {
+@@ -769,8 +1116,10 @@ namespace RT64 {
                          colorFb->readHeight = 0;
                      }
  
@@ -9952,7 +9974,7 @@ index ba96d39..483f7d9 100644
                          if (dummyDepthTarget == nullptr) {
                              dummyDepthTarget = std::make_unique<RenderTarget>(0, Framebuffer::Type::Depth, targetManager.multisampling, targetManager.usesHDR);
                              dummyDepthTarget->setupDepth(ext.workloadGraphicsWorker, rtWidth, rtHeight);
-@@ -772,6 +1121,7 @@ namespace RT64 {
+@@ -783,6 +1132,7 @@ namespace RT64 {
                          if (colorTarget != nullptr) {
                              colorDepthPairs.emplace_back(colorTarget, dummyDepthTarget.get());
                          }
@@ -9960,7 +9982,7 @@ index ba96d39..483f7d9 100644
                      }
                      else if (depthTarget != nullptr) {
                          if (colorTarget != nullptr) {
-@@ -799,6 +1149,9 @@ namespace RT64 {
+@@ -810,6 +1160,9 @@ namespace RT64 {
              if (ext.createdGraphicsAPI == UserConfiguration::GraphicsAPI::D3D11) {
                  fbManager.matchTargetSizes(ext.workloadGraphicsWorker, colorDepthPairs, resizedTargets);
              }
@@ -9970,7 +9992,7 @@ index ba96d39..483f7d9 100644
  
              for (RenderTarget *renderTarget : resizedTargets) {
                  renderFramebufferManager->destroyAllWithRenderTarget(renderTarget);
-@@ -818,6 +1171,9 @@ namespace RT64 {
+@@ -829,6 +1182,9 @@ namespace RT64 {
              for (uint32_t f = 0; f < fbPairCount; f++) {
                  const FramebufferPair &fbPair = workload.fbPairs[f];
                  fbManager.performDiscards(fbPair.startFbDiscards);
@@ -9980,7 +10002,7 @@ index ba96d39..483f7d9 100644
              }
              
              // Add all framebuffer pairs to the framebuffer renderer and setup the operations.
-@@ -834,7 +1190,12 @@ namespace RT64 {
+@@ -845,7 +1201,12 @@ namespace RT64 {
              for (uint32_t f = 0; f < fbPairCount; f++) {
                  const FramebufferPair &fbPair = workload.fbPairs[f];
                  if (getTargetsFromPair(f)) {
@@ -9994,7 +10016,7 @@ index ba96d39..483f7d9 100644
                      FramebufferRenderer::DrawParams drawParams;
                      drawParams.worker = ext.workloadGraphicsWorker;
                      drawParams.fbStorage = &fbStorage;
-@@ -855,11 +1216,16 @@ namespace RT64 {
+@@ -866,11 +1227,16 @@ namespace RT64 {
                      drawParams.rtEnabled = workloadConfig.raytracingEnabled;
                      drawParams.submissionFrame = workload.submissionFrame;
                      drawParams.deltaTimeMs = deltaTimeMs;
@@ -10012,7 +10034,7 @@ index ba96d39..483f7d9 100644
                      framebufferRenderer->addFramebuffer(drawParams);
                  }
                  
-@@ -927,7 +1293,7 @@ namespace RT64 {
+@@ -938,7 +1304,7 @@ namespace RT64 {
              ext.workloadGraphicsWorker->commandList->resetQueryPool(queryPool.get(), 0, 2);
              ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 0);
              framebufferRenderer->rs64TimingBegin(ext.workloadGraphicsWorker);
@@ -10021,7 +10043,7 @@ index ba96d39..483f7d9 100644
              framebufferRenderer->rs64EmissiveEpoch = workload.presentId + 1;
              framebufferRenderer->recordSetup(ext.workloadGraphicsWorker, bufferUploaders, processRSP ? rspProcessor.get() : nullptr, processWorldVertices ? vertexProcessor.get() : nullptr, &workload.outputBuffers, workloadConfig.raytracingEnabled);
  
-@@ -1047,7 +1413,7 @@ namespace RT64 {
+@@ -1058,7 +1424,7 @@ namespace RT64 {
                      }
  
                      // Do the resolve if using MSAA while target override is active and we're on the correct framebuffer pair index.
@@ -10030,7 +10052,7 @@ index ba96d39..483f7d9 100644
                          overrideTarget->resize(ext.workloadGraphicsWorker, colorTarget->width, colorTarget->height);
                          overrideTarget->resolveFromTarget(ext.workloadGraphicsWorker, colorTarget, ext.shaderLibrary);
                      }
-@@ -1088,9 +1454,17 @@ namespace RT64 {
+@@ -1099,9 +1465,17 @@ namespace RT64 {
              framebufferRenderer->waitForUploaders();
              ext.workloadGraphicsWorker->execute();
              ext.workloadGraphicsWorker->wait();
@@ -10048,7 +10070,7 @@ index ba96d39..483f7d9 100644
              queryPool->queryResults();
              const uint64_t *frameTimestamps = queryPool->getResults();
              const double workloadGpuMs = double(frameTimestamps[1] - frameTimestamps[0]) / 1000000.0;
-@@ -1103,9 +1477,16 @@ namespace RT64 {
+@@ -1114,9 +1488,16 @@ namespace RT64 {
                  static rt64diag::PerSecondLog s_screenLog;
                  s_screenLog.add(workloadGpuMs, "[gpu-screen] %.1f ms/s over %d renders (avg %.1f ms GPU)\n");
              }
@@ -10065,7 +10087,7 @@ index ba96d39..483f7d9 100644
          }
  
          if ((overrideTarget != nullptr) && !usingMSAA) {
-@@ -1133,6 +1514,28 @@ namespace RT64 {
+@@ -1144,6 +1525,28 @@ namespace RT64 {
          workloadIdCondition.notify_all();
      }
  
@@ -10094,7 +10116,7 @@ index ba96d39..483f7d9 100644
      void WorkloadQueue::renderThreadLoop() {
          Thread::setCurrentThreadName("RT64 Workload");
  
-@@ -1147,22 +1550,167 @@ namespace RT64 {
+@@ -1158,22 +1561,167 @@ namespace RT64 {
          int64_t frameSpan = 1;
          int processCursor = -1;
          bool frameReduction = false;
@@ -10264,7 +10286,7 @@ index ba96d39..483f7d9 100644
                  ext.presentQueue->waitForPresentId(workload.presentId);
  
                  if (!threadsRunning) {
-@@ -1174,35 +1722,67 @@ namespace RT64 {
+@@ -1185,35 +1733,67 @@ namespace RT64 {
                      workload.viOriginalRate = 30;
                  }
  
@@ -10344,7 +10366,7 @@ index ba96d39..483f7d9 100644
                          bool interpolationCandidate = fbPair.earlyPresentCandidate();
                          if (fbPair.drawColorRect.isEmpty()) {
                              continue;
-@@ -1230,6 +1810,10 @@ namespace RT64 {
+@@ -1241,6 +1821,10 @@ namespace RT64 {
                              continue;
                          }
  
@@ -10355,7 +10377,7 @@ index ba96d39..483f7d9 100644
                          Framebuffer *interpolationFb = fbManager.find(colorImg.address);
                          // VR takes the presentable image even when the game presents it later or discarded it (the menus repaint theirs every frame): without a target, a frame gets no eye views and no right eye.
                          if ((rs64_vr_session() != 0) || ((interpolationFb != nullptr) && interpolationFb->interpolationEnabled)) {
-@@ -1237,6 +1821,7 @@ namespace RT64 {
+@@ -1248,6 +1832,7 @@ namespace RT64 {
                              interpolationTargetKey.address = fbPair.colorImage.address;
                              interpolationTargetKey.siz = fbPair.colorImage.siz;
                              interpolationTargetKey.width = fbPair.colorImage.width;
@@ -10363,7 +10385,7 @@ index ba96d39..483f7d9 100644
                              interpolationTargetFbPairIndex = f;
                          }
                      }
-@@ -1251,6 +1836,11 @@ namespace RT64 {
+@@ -1262,6 +1847,11 @@ namespace RT64 {
                  bool tileInterpolationUsed = false;
                  bool lookAtInterpolationUsed = false;
                  if (requiresFrameMatching) {
@@ -10375,7 +10397,7 @@ index ba96d39..483f7d9 100644
                      matchingProfiler.reset();
                      matchingProfiler.start();
                      curFrame.match(ext.workloadGraphicsWorker, *this, prevFrame, ext.workloadVelocityUploader, velocityUploaderUsed, tileInterpolationUsed, lookAtInterpolationUsed);
-@@ -1260,6 +1850,16 @@ namespace RT64 {
+@@ -1271,6 +1861,16 @@ namespace RT64 {
                      // VR always tweens: every headset frame needs its own render at its own pose, and a cutscene can run below the rate this estimate assumes.
                      const bool displayRateAboveOriginal = (workload.viOriginalRate > 0) && (workloadConfig.targetRate > 0) && ((workloadConfig.targetRate > workload.viOriginalRate) || (rs64_vr_session() != 0));
                      generateInterpolatedFrames = !workload.paused && displayRateAboveOriginal && !interpolationTargetKey.isEmpty();
@@ -10392,7 +10414,7 @@ index ba96d39..483f7d9 100644
  
                      // VR: workloads that render no eyes, by cause, every 2 s.
                      if (rs64vr::logEnabled() && (rs64_vr_session() != 0)) {
-@@ -1317,6 +1917,13 @@ namespace RT64 {
+@@ -1328,6 +1928,13 @@ namespace RT64 {
                  uint32_t displayFrames = 1;
                  if (generateInterpolatedFrames) {
                      logicalTicks += frameSpan;
@@ -10406,7 +10428,7 @@ index ba96d39..483f7d9 100644
                      displayFrames = uint32_t((logicalTicks - displayTicks) / tickStep);                    deltaTimeMs = 1.0f / float(workloadConfig.targetRate);
  
                      if ((displayFrames > 1) && frameReduction) {
-@@ -1329,16 +1936,19 @@ namespace RT64 {
+@@ -1340,16 +1947,19 @@ namespace RT64 {
                      assert(((logicalTicks - displayTicks) <= (frameSpan + tickStep)) && "The gap between logical ticks and display ticks can't be bigger than the target rate.");
                      assert((displayFrames > 0) && "At least one display frame must be generated.");
                  }
@@ -10429,7 +10451,7 @@ index ba96d39..483f7d9 100644
                      ext.sharedResources->interpolatedFramesIndex = ext.sharedResources->interpolatedFramesIndex ^ 1;
                      lastPresentId = workload.presentId;
                  }
-@@ -1352,23 +1962,47 @@ namespace RT64 {
+@@ -1363,23 +1973,47 @@ namespace RT64 {
                  }
  
                  InterpolatedFrameCounters &curFrameCounters = ext.sharedResources->interpolatedFrames[ext.sharedResources->interpolatedFramesIndex];
@@ -10479,7 +10501,7 @@ index ba96d39..483f7d9 100644
                      uint32_t previousSize = uint32_t(interpolatedTargets.size());
                      interpolatedTargets.resize(requiredFrames);
                      for (uint32_t i = previousSize; i < requiredFrames; i++) {
-@@ -1376,7 +2010,7 @@ namespace RT64 {
+@@ -1387,7 +2021,7 @@ namespace RT64 {
                      }
                  }
                  
@@ -10488,7 +10510,7 @@ index ba96d39..483f7d9 100644
                  const int64_t setupTimeMicro = workloadTimer.elapsedMicroseconds();
                  const int64_t adjustedTimeWindowMicro = originalTimeMicro - setupTimeMicro;
                  // VR tweens even when the headset rate is below the game's, which can leave no display frame this time (displayFrames 0).
-@@ -1385,6 +2019,27 @@ namespace RT64 {
+@@ -1396,6 +2030,27 @@ namespace RT64 {
                  bool skipWorkloadNow = false;
                  uint32_t targetIndex = 0;
                  uint32_t framesRendered = 0;
@@ -10516,7 +10538,7 @@ index ba96d39..483f7d9 100644
                  int64_t renderTimeTotalMicro = 0;
                  for (uint32_t frame = 0; (frame < displayFrames) && !skipWorkloadNow; frame++) {
                      // Evaluate if this frame should be skipped. Measure the current time and compare it to what frame is estimated should be have been rendered by now.
-@@ -1408,15 +2063,48 @@ namespace RT64 {
+@@ -1419,15 +2074,48 @@ namespace RT64 {
  
                          // Override the render target.
                          if (allFramesTargeted || (frame > 0)) {
@@ -10570,7 +10592,7 @@ index ba96d39..483f7d9 100644
                                  });
                              }
  
-@@ -1424,7 +2112,7 @@ namespace RT64 {
+@@ -1435,7 +2123,7 @@ namespace RT64 {
                          }
                      }
                      else if (workload.paused) {
@@ -10579,7 +10601,7 @@ index ba96d39..483f7d9 100644
                          prevFrameWeight = 1.0f - curFrameWeight;
                      }
                      else {
-@@ -1434,8 +2122,13 @@ namespace RT64 {
+@@ -1445,8 +2133,13 @@ namespace RT64 {
  
                      const bool uploadExtras = (frame == 0) && workloadConfig.raytracingEnabled;
                      if (uploadExtras) {
@@ -10595,7 +10617,7 @@ index ba96d39..483f7d9 100644
                      }
  
                      // ROGUESQ_RT_INTERP_REUSE=0 traces every displayed frame again. A demo always does: its 30 fps shadows stepped under the smooth 240 fps scene.
-@@ -1443,13 +2136,13 @@ namespace RT64 {
+@@ -1454,13 +2147,13 @@ namespace RT64 {
                      rs64lights::g_reuseTrace = s_reuseTrace && generateInterpolatedFrames && (frame > 0) && (rs64_demo_interpolating() == 0);
                      // VR: both eyes of this rendered frame use poses located now, stored per rendered frame so the present thread submits the same ones.
                      const rs64vr::EyeViews *vrViews = nullptr;
@@ -10612,7 +10634,7 @@ index ba96d39..483f7d9 100644
                          vrViews, 0);
  
                      const int64_t leftEndMicro = workloadTimer.elapsedMicroseconds();
-@@ -1462,8 +2155,8 @@ namespace RT64 {
+@@ -1473,8 +2166,8 @@ namespace RT64 {
                          }
  
                          rs64lights::g_reuseTrace = false;
@@ -10623,7 +10645,7 @@ index ba96d39..483f7d9 100644
                              vrViews, 1);
  
                          if (rs64VrDepthSlot != nullptr) {
-@@ -1484,15 +2177,14 @@ namespace RT64 {
+@@ -1495,15 +2188,14 @@ namespace RT64 {
  
                      // After one frame is rendered, we indicate the workload has been processed so the present thread can start presenting frames as soon as it can.
                      if (frame == 0) {
@@ -10643,7 +10665,7 @@ index ba96d39..483f7d9 100644
  
                          {
                              std::scoped_lock<std::mutex> managerLock(ext.sharedResources->interpolatedMutex);
-@@ -1508,6 +2200,24 @@ namespace RT64 {
+@@ -1519,6 +2211,24 @@ namespace RT64 {
                          ext.sharedResources->interpolatedCondition.notify_all();
                      }
  
@@ -10668,7 +10690,7 @@ index ba96d39..483f7d9 100644
                      framesRendered++;
                  }
  
-@@ -1528,8 +2238,45 @@ namespace RT64 {
+@@ -1539,8 +2249,45 @@ namespace RT64 {
  
                  threadConfigurationValidate();
  
@@ -12763,10 +12785,10 @@ index 7ffdc83..b2a9e9b 100644
          for (uint32_t w : p.curFrame->workloads) {
              Workload &workload = p.workloadQueue->workloads[w];
 diff --git a/src/render/rt64_raster_shader.cpp b/src/render/rt64_raster_shader.cpp
-index f61a34d..b0d10c9 100644
+index e1edc2a..6c26b82 100644
 --- a/src/render/rt64_raster_shader.cpp
 +++ b/src/render/rt64_raster_shader.cpp
-@@ -7,22 +7,50 @@
+@@ -7,32 +7,60 @@
  #include "xxHash/xxh3.h"
  
  #include "shaders/RenderParams.hlsli.rw.h"
@@ -12786,6 +12808,16 @@ index f61a34d..b0d10c9 100644
 -#include "shaders/RasterPSSpecConstantSlotsMS.hlsl.spirv.h"
 -#include "shaders/RasterPSSpecConstantSlotsFlat.hlsl.spirv.h"
 -#include "shaders/RasterPSSpecConstantSlotsFlatMS.hlsl.spirv.h"
+-#include "shaders/RasterPSDynamicSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSDynamicMSSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSSpecConstantSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSSpecConstantMSSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSSpecConstantFlatSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSSpecConstantFlatMSSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSSpecConstantSlotsSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSSpecConstantSlotsMSSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSSpecConstantSlotsFlatSingle.hlsl.spirv.h"
+-#include "shaders/RasterPSSpecConstantSlotsFlatMSSingle.hlsl.spirv.h"
 +#if defined(RT64_WGSL)
 +#   include "shaders/RasterPSDynamic.hlsl.wgsl.h"
 +#   include "shaders/RasterPSDynamicMS.hlsl.wgsl.h"
@@ -12829,18 +12861,39 @@ index f61a34d..b0d10c9 100644
 +#   include "shaders/RasterPSSpecConstantSlotsMS.hlsl.spirv.h"
 +#   include "shaders/RasterPSSpecConstantSlotsFlat.hlsl.spirv.h"
 +#   include "shaders/RasterPSSpecConstantSlotsFlatMS.hlsl.spirv.h"
++#   include "shaders/RasterPSDynamicSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSDynamicMSSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSSpecConstantSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSSpecConstantMSSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSSpecConstantFlatSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSSpecConstantFlatMSSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSSpecConstantSlotsSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSSpecConstantSlotsMSSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSSpecConstantSlotsFlatSingle.hlsl.spirv.h"
++#   include "shaders/RasterPSSpecConstantSlotsFlatMSSingle.hlsl.spirv.h"
 +#endif
  #ifdef _WIN32
  #   include "shaders/RasterPSLibrary.hlsl.dxil.h"
  #   include "shaders/RasterPSLibraryMS.hlsl.dxil.h"
-@@ -75,20 +103,29 @@ namespace RT64 {
+@@ -85,32 +113,46 @@ namespace RT64 {
  
      // OptimizerCacheSPIRV
  
--    void OptimizerCacheSPIRV::initialize(bool textureSlots) {
+-    void OptimizerCacheSPIRV::initialize(bool textureSlots, bool singleSourceBlend) {
 -        rasterVS.parse(RasterVSSpecConstantBlobSPIRV, std::size(RasterVSSpecConstantBlobSPIRV));
 -        rasterVSFlat.parse(RasterVSSpecConstantFlatBlobSPIRV, std::size(RasterVSSpecConstantFlatBlobSPIRV));
-+    void OptimizerCacheSPIRV::initialize(const RenderDeviceCapabilities &capabilities, bool textureSlots) {
+-        if (textureSlots && singleSourceBlend) {
+-            rasterPS.parse(RasterPSSpecConstantSlotsSingleBlobSPIRV, std::size(RasterPSSpecConstantSlotsSingleBlobSPIRV));
+-            rasterPSMS.parse(RasterPSSpecConstantSlotsMSSingleBlobSPIRV, std::size(RasterPSSpecConstantSlotsMSSingleBlobSPIRV));
+-            rasterPSFlat.parse(RasterPSSpecConstantSlotsFlatSingleBlobSPIRV, std::size(RasterPSSpecConstantSlotsFlatSingleBlobSPIRV));
+-            rasterPSFlatMS.parse(RasterPSSpecConstantSlotsFlatMSSingleBlobSPIRV, std::size(RasterPSSpecConstantSlotsFlatMSSingleBlobSPIRV));
+-        }
+-        else if (singleSourceBlend) {
+-            rasterPS.parse(RasterPSSpecConstantSingleBlobSPIRV, std::size(RasterPSSpecConstantSingleBlobSPIRV));
+-            rasterPSMS.parse(RasterPSSpecConstantMSSingleBlobSPIRV, std::size(RasterPSSpecConstantMSSingleBlobSPIRV));
+-            rasterPSFlat.parse(RasterPSSpecConstantFlatSingleBlobSPIRV, std::size(RasterPSSpecConstantFlatSingleBlobSPIRV));
+-            rasterPSFlatMS.parse(RasterPSSpecConstantFlatMSSingleBlobSPIRV, std::size(RasterPSSpecConstantFlatMSSingleBlobSPIRV));
++    void OptimizerCacheSPIRV::initialize(const RenderDeviceCapabilities &capabilities, bool textureSlots, bool singleSourceBlend) {
 +#   if defined(RT64_WGSL)
 +        assert(false && "A WGSL build has no SPIR-V shaders.");
 +#   else
@@ -12848,7 +12901,24 @@ index f61a34d..b0d10c9 100644
 +            shader.parse(blob.data, blob.size);
 +        };
 +
-         if (textureSlots) {
++        // Single-source pixel shaders bind textures bindless (UsesSingleSourceBlend() keeps per-draw devices off them).
++        if (singleSourceBlend) {
++            rasterVS.parse(RasterVSSpecConstantBlobSPIRV, std::size(RasterVSSpecConstantBlobSPIRV));
++            rasterVSFlat.parse(RasterVSSpecConstantFlatBlobSPIRV, std::size(RasterVSSpecConstantFlatBlobSPIRV));
++            if (textureSlots) {
++                rasterPS.parse(RasterPSSpecConstantSlotsSingleBlobSPIRV, std::size(RasterPSSpecConstantSlotsSingleBlobSPIRV));
++                rasterPSMS.parse(RasterPSSpecConstantSlotsMSSingleBlobSPIRV, std::size(RasterPSSpecConstantSlotsMSSingleBlobSPIRV));
++                rasterPSFlat.parse(RasterPSSpecConstantSlotsFlatSingleBlobSPIRV, std::size(RasterPSSpecConstantSlotsFlatSingleBlobSPIRV));
++                rasterPSFlatMS.parse(RasterPSSpecConstantSlotsFlatMSSingleBlobSPIRV, std::size(RasterPSSpecConstantSlotsFlatMSSingleBlobSPIRV));
++            }
++            else {
++                rasterPS.parse(RasterPSSpecConstantSingleBlobSPIRV, std::size(RasterPSSpecConstantSingleBlobSPIRV));
++                rasterPSMS.parse(RasterPSSpecConstantMSSingleBlobSPIRV, std::size(RasterPSSpecConstantMSSingleBlobSPIRV));
++                rasterPSFlat.parse(RasterPSSpecConstantFlatSingleBlobSPIRV, std::size(RasterPSSpecConstantFlatSingleBlobSPIRV));
++                rasterPSFlatMS.parse(RasterPSSpecConstantFlatMSSingleBlobSPIRV, std::size(RasterPSSpecConstantFlatMSSingleBlobSPIRV));
++            }
+         }
+         else if (textureSlots) {
 +            rasterVS.parse(RasterVSSpecConstantBlobSPIRV, std::size(RasterVSSpecConstantBlobSPIRV));
 +            rasterVSFlat.parse(RasterVSSpecConstantFlatBlobSPIRV, std::size(RasterVSSpecConstantFlatBlobSPIRV));
              rasterPS.parse(RasterPSSpecConstantSlotsBlobSPIRV, std::size(RasterPSSpecConstantSlotsBlobSPIRV));
@@ -12870,7 +12940,7 @@ index f61a34d..b0d10c9 100644
          }
  
          assert(!rasterVS.empty());
-@@ -97,12 +134,50 @@ namespace RT64 {
+@@ -119,12 +161,50 @@ namespace RT64 {
          assert(!rasterPSMS.empty());
          assert(!rasterPSFlat.empty());
          assert(!rasterPSFlatMS.empty());
@@ -12922,7 +12992,7 @@ index f61a34d..b0d10c9 100644
      {
          assert(device != nullptr);
  
-@@ -112,10 +187,25 @@ namespace RT64 {
+@@ -134,10 +214,25 @@ namespace RT64 {
          const bool useMSAA = (multisampling.sampleCount > 1);
          std::unique_ptr<RenderShader> vertexShader;
          std::unique_ptr<RenderShader> pixelShader;
@@ -12950,14 +13020,14 @@ index f61a34d..b0d10c9 100644
              // Choose the pre-compiled shader permutations.
              const respv::Shader *VS = nullptr;
              const respv::Shader *PS = nullptr;
-@@ -235,13 +325,54 @@ namespace RT64 {
+@@ -257,13 +352,55 @@ namespace RT64 {
  #       endif
          }
          
 +#if !defined(__APPLE__) && !defined(RT64_WGSL)
 +        const std::vector<RenderSpecConstant> specConstants;
 +#endif
-+        createPipelineFor(pipelineLayout, (vertexShader != nullptr) ? vertexShader.get() : sharedVertexShader, (pixelShader != nullptr) ? pixelShader.get() : sharedPixelShader, specConstants, multisampling);
++        createPipelineFor(pipelineLayout, (vertexShader != nullptr) ? vertexShader.get() : sharedVertexShader, (pixelShader != nullptr) ? pixelShader.get() : sharedPixelShader, specConstants, multisampling, false, UsesSingleSourceBlend(shaderFormat, device->getCapabilities()));
 +    }
 +
 +    RasterShader::RasterShader(RenderDevice *device, const ShaderDescription &desc, const RenderPipelineLayout *pipelineLayout, const RenderMultisampling &multisampling,
@@ -12980,7 +13050,7 @@ index f61a34d..b0d10c9 100644
 +        return (desc.otherMode.zMode() == ZMODE_DEC);
 +    }
 +
-+    void RasterShader::createPipelineFor(const RenderPipelineLayout *pipelineLayout, const RenderShader *vertexShader, const RenderShader *pixelShader, const std::vector<RenderSpecConstant> &specConstants, const RenderMultisampling &multisampling, bool decalStencil) {
++    void RasterShader::createPipelineFor(const RenderPipelineLayout *pipelineLayout, const RenderShader *vertexShader, const RenderShader *pixelShader, const std::vector<RenderSpecConstant> &specConstants, const RenderMultisampling &multisampling, bool decalStencil, bool singleSourceBlend) {
          // Create root signature and PSO.
 -        const bool copyMode = (desc.otherMode.cycleType() == G_CYC_COPY);
          PipelineCreation creation;
@@ -12992,6 +13062,7 @@ index f61a34d..b0d10c9 100644
 +        creation.pixelShader = pixelShader;
 +        creation.buildInBackground = true;
 +        setPipelineState(desc, creation);
++        creation.singleSourceBlend = singleSourceBlend;
 +        creation.specConstants = specConstants;
 +        creation.multisampling = multisampling;
 +        creation.decalStencil = decalStencil ? DecalStencil::Draw : DecalStencil::None;
@@ -13008,10 +13079,11 @@ index f61a34d..b0d10c9 100644
          creation.alphaBlend = !copyMode && interop::Blender::usesAlphaBlend(desc.otherMode);
          creation.culling = !copyMode && desc.flags.culling;
          creation.zCmp = !copyMode && desc.otherMode.zCmp() && (desc.otherMode.zMode() != ZMODE_DEC);
-@@ -249,11 +380,14 @@ namespace RT64 {
+@@ -271,12 +408,14 @@ namespace RT64 {
          creation.cvgAdd = (desc.otherMode.cvgDst() == CVG_DST_WRAP) || (desc.otherMode.cvgDst() == CVG_DST_SAVE);
          creation.NoN = desc.flags.NoN;
          creation.usesHDR = desc.flags.usesHDR;
+-        creation.singleSourceBlend = UsesSingleSourceBlend(shaderFormat, device->getCapabilities());
 -#ifdef __APPLE__
 -        creation.specConstants = specConstants;
 -#endif
@@ -13028,7 +13100,7 @@ index f61a34d..b0d10c9 100644
      }
  
      RasterShader::~RasterShader() { }
-@@ -337,7 +471,7 @@ namespace RT64 {
+@@ -360,7 +499,7 @@ namespace RT64 {
          pipelineDesc.depthEnabled = c.zCmp || c.zUpd;
          pipelineDesc.depthFunction = c.zCmp ? RenderComparisonFunction::LESS : RenderComparisonFunction::ALWAYS;
          pipelineDesc.depthWriteEnabled = c.zUpd;
@@ -13037,7 +13109,7 @@ index f61a34d..b0d10c9 100644
          pipelineDesc.multisampling = c.multisampling;
          pipelineDesc.inputSlots = RasterInputSlots;
          pipelineDesc.inputSlotsCount = uint32_t(std::size(RasterInputSlots));
-@@ -349,9 +483,11 @@ namespace RT64 {
+@@ -372,9 +511,11 @@ namespace RT64 {
          pipelineDesc.pixelShader = c.pixelShader;
          pipelineDesc.specConstants = c.specConstants.data();
          pipelineDesc.specConstantsCount = uint32_t(c.specConstants.size());
@@ -13049,20 +13121,20 @@ index f61a34d..b0d10c9 100644
  #   if defined(__APPLE__) && defined(__x86_64__)
          // Intel Mac drivers store no depth from a draw with a second output and a discard unless blending reads that output. Without alpha blending the shader writes 1 there, so this blend leaves the colour unchanged.
          const bool dualSourceBlend = true;
-@@ -359,9 +495,10 @@ namespace RT64 {
-         const bool dualSourceBlend = c.alphaBlend;
+@@ -383,8 +524,10 @@ namespace RT64 {
  #   endif
          if (dualSourceBlend) {
-+            const bool dualSource = c.device->getCapabilities().dualSourceBlending;
              targetBlend.blendEnabled = true;
--            targetBlend.srcBlend = RenderBlend::SRC1_ALPHA;
--            targetBlend.dstBlend = RenderBlend::INV_SRC1_ALPHA;
+-            targetBlend.srcBlend = c.singleSourceBlend ? RenderBlend::SRC_ALPHA : RenderBlend::SRC1_ALPHA;
+-            targetBlend.dstBlend = c.singleSourceBlend ? RenderBlend::INV_SRC_ALPHA : RenderBlend::INV_SRC1_ALPHA;
++            // RS64: a NO_DUAL_SRC_BLEND pixel shader (UsesSingleSourceBlend(), SPIR-V only) writes the factor to its one output too.
++            const bool dualSource = c.device->getCapabilities().dualSourceBlending && !c.singleSourceBlend;
 +            targetBlend.srcBlend = dualSource ? RenderBlend::SRC1_ALPHA : RenderBlend::SRC_ALPHA;
 +            targetBlend.dstBlend = dualSource ? RenderBlend::INV_SRC1_ALPHA : RenderBlend::INV_SRC_ALPHA;
              targetBlend.blendOp = RenderBlendOperation::ADD;
          }
  
-@@ -382,6 +519,38 @@ namespace RT64 {
+@@ -405,6 +548,38 @@ namespace RT64 {
              pipelineDesc.depthWriteEnabled = false;
          }
  
@@ -13101,15 +13173,16 @@ index f61a34d..b0d10c9 100644
          return c.device->createGraphicsPipeline(pipelineDesc);
      }
      
-@@ -460,12 +629,33 @@ namespace RT64 {
+@@ -484,19 +659,35 @@ namespace RT64 {
              PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicMSBlobDXIL) : std::size(RasterPSDynamicBlobDXIL));
              break;
  #   endif
 -        case RenderShaderFormat::SPIRV:
 -            VSBlob = RasterVSDynamicBlobSPIRV;
--            PSBlob = useMSAA ? RasterPSDynamicMSBlobSPIRV : RasterPSDynamicBlobSPIRV;
 -            VSBlobSize = uint32_t(std::size(RasterVSDynamicBlobSPIRV));
--            PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicMSBlobSPIRV) : std::size(RasterPSDynamicBlobSPIRV));
+-            if (singleSourceBlend) {
+-                PSBlob = useMSAA ? RasterPSDynamicMSSingleBlobSPIRV : RasterPSDynamicSingleBlobSPIRV;
+-                PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicMSSingleBlobSPIRV) : std::size(RasterPSDynamicSingleBlobSPIRV));
 +#   if defined(RT64_WGSL)
 +        case RenderShaderFormat::WGSL: {
 +            const bool dualSource = device->getCapabilities().dualSourceBlending;
@@ -13118,29 +13191,34 @@ index f61a34d..b0d10c9 100644
 +            if (useMSAA) {
 +                PSBlob = dualSource ? RasterPSDynamicMSDualSourceBlobWGSL : RasterPSDynamicMSBlobWGSL;
 +                PSBlobSize = uint32_t(dualSource ? sizeof(RasterPSDynamicMSDualSourceBlobWGSL) : sizeof(RasterPSDynamicMSBlobWGSL));
-+            }
-+            else {
+             }
+             else {
+-                PSBlob = useMSAA ? RasterPSDynamicMSBlobSPIRV : RasterPSDynamicBlobSPIRV;
+-                PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicMSBlobSPIRV) : std::size(RasterPSDynamicBlobSPIRV));
 +                PSBlob = dualSource ? RasterPSDynamicDualSourceBlobWGSL : RasterPSDynamicBlobWGSL;
 +                PSBlobSize = uint32_t(dualSource ? sizeof(RasterPSDynamicDualSourceBlobWGSL) : sizeof(RasterPSDynamicBlobWGSL));
-+            }
-+            break;
+             }
+-
+             break;
 +        }
 +#   else
 +        case RenderShaderFormat::SPIRV: {
 +            const RenderDeviceCapabilities &capabilities = device->getCapabilities();
 +            const SPIRVBlob VS = textureSlots ? SPIRVBlob{ RasterVSDynamicBlobSPIRV, sizeof(RasterVSDynamicBlobSPIRV) } : RT64_TEXTURE_SETS_SPIRV(RasterVSDynamic, capabilities);
-+            const SPIRVBlob PS = useMSAA ? RT64_TEXTURE_SETS_SPIRV(RasterPSDynamicMS, capabilities) : RT64_TEXTURE_SETS_SPIRV(RasterPSDynamic, capabilities);
++            const SPIRVBlob PS = singleSourceBlend ?
++                (useMSAA ? SPIRVBlob{ RasterPSDynamicMSSingleBlobSPIRV, sizeof(RasterPSDynamicMSSingleBlobSPIRV) } : SPIRVBlob{ RasterPSDynamicSingleBlobSPIRV, sizeof(RasterPSDynamicSingleBlobSPIRV) }) :
++                (useMSAA ? RT64_TEXTURE_SETS_SPIRV(RasterPSDynamicMS, capabilities) : RT64_TEXTURE_SETS_SPIRV(RasterPSDynamic, capabilities));
 +            VSBlob = VS.data;
 +            PSBlob = PS.data;
 +            VSBlobSize = uint32_t(VS.size);
 +            PSBlobSize = uint32_t(PS.size);
-             break;
++            break;
 +        }
 +#   endif
  #   ifdef __APPLE__
          case RenderShaderFormat::METAL:
              VSBlob = RasterVSDynamicBlobMSL;
-@@ -492,8 +682,13 @@ namespace RT64 {
+@@ -523,8 +714,13 @@ namespace RT64 {
          layoutBuilder.begin(false, true);
          layoutBuilder.addPushConstant(0, 0, sizeof(interop::RasterParams), RenderShaderStageFlag::VERTEX | RenderShaderStageFlag::PIXEL);
          layoutBuilder.addDescriptorSet(descriptorCommonSet);
@@ -13156,7 +13234,7 @@ index f61a34d..b0d10c9 100644
          layoutBuilder.addDescriptorSet(descriptorFramebufferSet);
          layoutBuilder.end();
          pipelineLayout = layoutBuilder.create(device);
-@@ -554,11 +749,24 @@ namespace RT64 {
+@@ -587,11 +783,24 @@ namespace RT64 {
              postBlendSubNegativePixelShader = device->createShader(PostBlendDitherNoiseSubNegativePSBlobDXIL, std::size(PostBlendDitherNoiseSubNegativePSBlobDXIL), "PSMain", shaderFormat);
              break;
  #   endif
@@ -13185,7 +13263,7 @@ index f61a34d..b0d10c9 100644
  #   ifdef __APPLE__
          case RenderShaderFormat::METAL:
              postBlendAddPixelShader = device->createShader(PostBlendDitherNoiseAddPSBlobMSL, std::size(PostBlendDitherNoiseAddPSBlobMSL), "PSMain", shaderFormat);
-@@ -576,7 +784,7 @@ namespace RT64 {
+@@ -609,7 +818,7 @@ namespace RT64 {
          postBlendDesc.renderTargetFormat[0] = RenderTarget::colorBufferFormat(shaderLibrary->usesHDR);
          postBlendDesc.renderTargetCount = 1;
          postBlendDesc.cullMode = RenderCullMode::NONE;
@@ -13195,7 +13273,7 @@ index f61a34d..b0d10c9 100644
          postBlendDesc.inputSlots = RasterInputSlots;
          postBlendDesc.inputSlotsCount = uint32_t(std::size(RasterInputSlots));
 diff --git a/src/render/rt64_raster_shader.h b/src/render/rt64_raster_shader.h
-index 6ba4c62..bcfb738 100644
+index 5b730b0..99327b6 100644
 --- a/src/render/rt64_raster_shader.h
 +++ b/src/render/rt64_raster_shader.h
 @@ -11,6 +11,7 @@
@@ -13206,12 +13284,27 @@ index 6ba4c62..bcfb738 100644
  
  #include "re-spirv/re-spirv.h"
  
-@@ -62,7 +63,25 @@ namespace RT64 {
+@@ -49,7 +50,13 @@ namespace RT64 {
+     // ROGUESQ_DUAL_SRC_BLEND=0 forces that path for testing.
+     inline bool UsesSingleSourceBlend(RenderShaderFormat shaderFormat, const RenderDeviceCapabilities &capabilities) {
+         static const bool allowed = rs64env::on("ROGUESQ_DUAL_SRC_BLEND", true);
+-        return (shaderFormat == RenderShaderFormat::SPIRV) && !(allowed && capabilities.dualSrcBlend);
++        // Its pixel shaders take textures bindless, so a device that binds them per draw (perDrawTextures()) keeps dual source.
++#   if RT64_PER_DRAW_TEXTURES
++        const bool bindless = false;
++#   else
++        const bool bindless = capabilities.descriptorIndexing;
++#   endif
++        return (shaderFormat == RenderShaderFormat::SPIRV) && bindless && !(allowed && capabilities.dualSrcBlend);
+     }
+ 
+     // Must match RT64_TMEM_SLOTS in the slot shaders: the SPIR-V ones use 4 so a draw's textures fit 16 per stage.
+@@ -69,7 +76,25 @@ namespace RT64 {
          respv::Shader rasterPSFlat;
          respv::Shader rasterPSFlatMS;
  
--        void initialize(bool textureSlots);
-+        void initialize(const RenderDeviceCapabilities &capabilities, bool textureSlots);
+-        void initialize(bool textureSlots, bool singleSourceBlend);
++        void initialize(const RenderDeviceCapabilities &capabilities, bool textureSlots, bool singleSourceBlend);
 +    };
 +
 +    // The spec constant shaders a WGSL build specializes with override values, each created once: they are the same
@@ -13233,7 +13326,7 @@ index 6ba4c62..bcfb738 100644
      };
  
      struct PipelineCreation {
-@@ -83,6 +102,8 @@ namespace RT64 {
+@@ -93,6 +118,8 @@ namespace RT64 {
  
          std::vector<RenderSpecConstant> specConstants;
          RenderMultisampling multisampling;
@@ -13242,7 +13335,7 @@ index 6ba4c62..bcfb738 100644
      };
  
      struct RasterShaderText {
-@@ -95,10 +116,24 @@ namespace RT64 {
+@@ -105,10 +132,24 @@ namespace RT64 {
          RenderDevice *device;
          std::unique_ptr<RenderPipeline> pipeline;
  
@@ -13261,7 +13354,7 @@ index 6ba4c62..bcfb738 100644
 +            const char *vertexWGSL, size_t vertexWGSLSize, const char *pixelWGSL, size_t pixelWGSLSize);
  
          ~RasterShader();
-+        void createPipelineFor(const RenderPipelineLayout *pipelineLayout, const RenderShader *vertexShader, const RenderShader *pixelShader, const std::vector<RenderSpecConstant> &specConstants, const RenderMultisampling &multisampling, bool decalStencil = false);
++        void createPipelineFor(const RenderPipelineLayout *pipelineLayout, const RenderShader *vertexShader, const RenderShader *pixelShader, const std::vector<RenderSpecConstant> &specConstants, const RenderMultisampling &multisampling, bool decalStencil = false, bool singleSourceBlend = false);
 +        static bool prebuiltDecalStencil(const ShaderDescription &desc);
 +        static void setPipelineState(const ShaderDescription &desc, PipelineCreation &creation);
 +        static uint32_t pipelineStateKey(const ShaderDescription &desc);
@@ -13269,7 +13362,7 @@ index 6ba4c62..bcfb738 100644
          static std::unique_ptr<RenderPipeline> createPipeline(const PipelineCreation &c);
          static RenderMultisampling generateMultisamplingPattern(uint32_t sampleCount, bool sampleLocationsSupported);
 diff --git a/src/render/rt64_raster_shader_cache.cpp b/src/render/rt64_raster_shader_cache.cpp
-index b3a4f94..d78ac90 100644
+index 9db71be..05855c7 100644
 --- a/src/render/rt64_raster_shader_cache.cpp
 +++ b/src/render/rt64_raster_shader_cache.cpp
 @@ -20,6 +20,52 @@ namespace plume {
@@ -13338,8 +13431,8 @@ index b3a4f94..d78ac90 100644
          // The cache key covers the shader code, spec constants and register base only, so an empty layout gives the same entries the game uses.
          std::unique_ptr<RenderPipelineLayout> pipelineLayout = device->createPipelineLayout(RenderPipelineLayoutDesc());
          OptimizerCacheSPIRV optimizerCache;
--        optimizerCache.initialize(true);
-+        optimizerCache.initialize(device->getCapabilities(), true);
+-        optimizerCache.initialize(true, false);
++        optimizerCache.initialize(device->getCapabilities(), true, false);
  
          std::atomic<uint32_t> nextIndex = 0;
          std::atomic<uint32_t> doneCount = 0;
@@ -13367,7 +13460,7 @@ index b3a4f94..d78ac90 100644
          fprintf(stderr, "[shader-cache] %u compiled this run, longest %.1f ms\n", compiledCount.load(), longestCompileUs.load() / 1000.0);
      }
  
-@@ -312,11 +367,41 @@ namespace RT64 {
+@@ -312,15 +367,45 @@ namespace RT64 {
          activeShaderCache = this;
          usesHDR = shaderLibrary->usesHDR;
  
@@ -13391,8 +13484,12 @@ index b3a4f94..d78ac90 100644
 +
          // Initialize the re-spirv optimizer cache.
          if (shaderFormat == RenderShaderFormat::SPIRV) {
--            optimizerCacheSPIRV.initialize(textureSlots);
-+            optimizerCacheSPIRV.initialize(device->getCapabilities(), textureSlots);
+             const bool singleSourceBlend = UsesSingleSourceBlend(shaderFormat, device->getCapabilities());
+ 
+-            optimizerCacheSPIRV.initialize(textureSlots, singleSourceBlend);
++            optimizerCacheSPIRV.initialize(device->getCapabilities(), textureSlots, singleSourceBlend);
+ 
+             fprintf(stderr, "[gfx] raster shaders: %s textures, %s source blending\n", textureSlots ? "slot" : "bindless", singleSourceBlend ? "single" : "dual");
          }
  
 +        // Create the spec constant shaders before anything draws. plume's WebGPU backend learns from each new shader which
@@ -13410,7 +13507,7 @@ index b3a4f94..d78ac90 100644
          // Combinations are recorded as otherMode L/H, combiner L/H, flags. Without an ubershader the lists seen in earlier sessions are
          // queued at startup, so draws find their pipelines ready (D3D11: plume's disk cache; Vulkan: the driver's) instead of popping in.
          std::string comboPath;
-@@ -375,7 +460,465 @@ namespace RT64 {
+@@ -379,7 +464,465 @@ namespace RT64 {
          }
      }
  
@@ -13876,7 +13973,7 @@ index b3a4f94..d78ac90 100644
          {
              std::unique_lock<std::mutex> queueLock(submissionMutex);
  
-@@ -399,6 +942,28 @@ namespace RT64 {
+@@ -403,6 +946,28 @@ namespace RT64 {
              }
          }
  
@@ -13905,7 +14002,7 @@ index b3a4f94..d78ac90 100644
          // Push a new shader compilation to the queue.
          {
              const std::unique_lock<std::mutex> queueLock(descQueueMutex);
-@@ -408,6 +973,42 @@ namespace RT64 {
+@@ -412,6 +977,42 @@ namespace RT64 {
          descQueueChanged.notify_all();
      }
      
@@ -13948,7 +14045,7 @@ index b3a4f94..d78ac90 100644
      void RasterShaderCache::waitForAll() {
          {
              std::unique_lock<std::mutex> queueLock(descQueueMutex);
-@@ -440,6 +1041,18 @@ namespace RT64 {
+@@ -444,6 +1045,18 @@ namespace RT64 {
          const std::unique_lock<std::mutex> lock(GPUShadersMutex);
          auto shaderIt = GPUShaders.find(shaderHash);
          if (shaderIt == GPUShaders.end()) {
@@ -16179,7 +16276,7 @@ index 1ba13ad..2aeed21 100644
      dstNorm[vertexOffsetIndex] = worldNorm;
      dstVel[vertexOffsetIndex] = worldPos - prevWorldPos;
 diff --git a/src/shaders/RasterPS.hlsl b/src/shaders/RasterPS.hlsl
-index bb029ee..894c851 100644
+index 909a3dd..5fe06ee 100644
 --- a/src/shaders/RasterPS.hlsl
 +++ b/src/shaders/RasterPS.hlsl
 @@ -6,6 +6,7 @@
@@ -16530,7 +16627,7 @@ index bb029ee..894c851 100644
      // Add highlight color to the last step.
      uint highlightColorUint = instanceRenderIndices[renderIndex].highlightColor;
      if (highlightColorUint > 0) {
-@@ -311,13 +516,26 @@ void PSMain(
+@@ -324,15 +529,28 @@ void PSMain(
  #if defined(DYNAMIC_RENDER_PARAMS) || defined(VERTEX_FLAT_COLOR)
      , nointerpolation in float4 vertexFlatColor : COLOR1
  #endif
@@ -16544,7 +16641,9 @@ index bb029ee..894c851 100644
 +    , [[vk::location(0)]] out float4 pixelColor : SV_TARGET0
 +#else
      , [[vk::location(0)]] [[vk::index(0)]] out float4 pixelColor : SV_TARGET0
+ #if !defined(NO_DUAL_SRC_BLEND)
      , [[vk::location(0)]] [[vk::index(1)]] out float4 pixelAlpha : SV_TARGET1
+ #endif
 +#endif
 +#if defined(DECAL_DEPTH_BOUNDS)
 +    , out float pixelDepth : SV_Depth
@@ -16557,7 +16656,7 @@ index bb029ee..894c851 100644
  #if !defined(DYNAMIC_RENDER_PARAMS)
  #if !defined(VERTEX_FLAT_COLOR)
      float4 vertexFlatColor = 0.0f;
-@@ -328,7 +546,7 @@ void PSMain(
+@@ -343,7 +561,7 @@ void PSMain(
      float4 resultAlpha;
      float resultDepth;
  #if defined(DYNAMIC_RENDER_PARAMS)
@@ -16566,19 +16665,18 @@ index bb029ee..894c851 100644
      const RenderParams rp = getRenderParams(renderIndex);
  #else
      const RenderParams rp = getRenderParams();
-@@ -338,6 +556,11 @@ void PSMain(
+@@ -353,7 +571,10 @@ void PSMain(
      }
  
      pixelColor = resultColor;
+-#if !defined(NO_DUAL_SRC_BLEND)
 +#if defined(DECAL_DEPTH_BOUNDS)
 +    pixelDepth = decalDepth;
 +#endif
-+#if !defined(WEBGPU) || defined(DUAL_SOURCE_BLENDING)
++#if (!defined(WEBGPU) || defined(DUAL_SOURCE_BLENDING)) && !defined(NO_DUAL_SRC_BLEND)
      pixelAlpha = resultAlpha;
-+#endif
- }
  #endif
-\ No newline at end of file
+ }
 diff --git a/src/shaders/RasterVS.hlsl b/src/shaders/RasterVS.hlsl
 index 10e89b2..5ee932a 100644
 --- a/src/shaders/RasterVS.hlsl
