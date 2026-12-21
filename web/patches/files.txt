@@ -28,7 +28,7 @@
 # plume_d3d12.cpp and plume_render_interface_types.h: the game's plume resizes a D3D12 swap chain for its colour space,
 # maps a lost device's buffers to scratch and reports BC texture support, which the web's lost-device test, removal
 # log and dual-source blending capability are merged beside.
-# merged from N64Recomp-browser c252c3ade6a75ecc93e8882e5df529185b57efdf
+# merged from N64Recomp-browser 1c9a31cc05df61cb29fa6f3757acb7873eaeb822
 N64ModernRuntime librecomp/CMakeLists.txt
 N64ModernRuntime librecomp/include/librecomp/addresses.hpp
 N64ModernRuntime librecomp/include/librecomp/mods.hpp

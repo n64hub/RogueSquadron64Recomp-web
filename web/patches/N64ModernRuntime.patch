@@ -1588,7 +1588,7 @@ index 2af42ec..95b3d12 100644
      if (sample_count > 0 && audio_callbacks.queue_samples) {
          audio_callbacks.queue_samples(TO_PTR(int16_t, audio_data_), sample_count);
 diff --git a/ultramodern/src/events.cpp b/ultramodern/src/events.cpp
-index be0c2e7..000b5bd 100644
+index be0c2e7..9ee58a3 100644
 --- a/ultramodern/src/events.cpp
 +++ b/ultramodern/src/events.cpp
 @@ -197,7 +197,11 @@ struct RdpRangeBatchAction {
@@ -1919,7 +1919,14 @@ index be0c2e7..000b5bd 100644
  
          // DIAG-3: read first 4 bytes at VI ORIGIN to distinguish black/white/content
          // framebuffers. If fb_first == 0x00010001, the VI is pointing at a
-@@ -571,12 +835,24 @@ void vi_thread_func() {
+@@ -567,16 +831,31 @@ void vi_thread_func() {
+         if (events_callbacks.vi_callback != nullptr) {
+             events_callbacks.vi_callback();
+         }
++
++        // This VI's count on the clock delay_vis() moved: the next one's time, and its count, with it.
++        total_vis = ultramodern::vi_delay_count(total_vis);
+     }
  }
  
  void sp_complete() {
@@ -1944,7 +1951,7 @@ index be0c2e7..000b5bd 100644
      [[maybe_unused]] uint8_t* rdram = events_context.rdram;
      std::lock_guard lock{ events_context.message_mutex };
      static const bool s_lfq = [](){ const char* e = std::getenv("ROGUESQ_LOG_FRAMEQ"); return e && *e && *e != '0'; }();
-@@ -719,6 +995,15 @@ void ultramodern::trigger_config_action() {
+@@ -719,6 +998,15 @@ void ultramodern::trigger_config_action() {
      events_context.action_queue.enqueue(UpdateConfigAction{});
  }
  
@@ -1960,7 +1967,7 @@ index be0c2e7..000b5bd 100644
  std::atomic<ultramodern::renderer::SetupResult> renderer_setup_result = ultramodern::renderer::SetupResult::Success;
  std::atomic<ultramodern::renderer::GraphicsApi> renderer_chosen_api = ultramodern::renderer::GraphicsApi::Auto;
  
-@@ -753,6 +1038,9 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+@@ -753,6 +1041,9 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
      while (!exited) {
          // Try to pull an action from the queue
          Action action;
@@ -1970,7 +1977,7 @@ index be0c2e7..000b5bd 100644
          if (events_context.action_queue.wait_dequeue_timed(action, 1ms)) {
              // Determine the action type and act on it
              if (const auto* task_action = std::get_if<SpTaskAction>(&action)) {
-@@ -848,6 +1136,10 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
+@@ -848,6 +1139,10 @@ void gfx_thread_func(uint8_t* rdram, moodycamel::LightweightSemaphore* thread_re
                      renderer_context->send_rdp_range(r.first, r.second);
                  }
              }
@@ -1981,7 +1988,7 @@ index be0c2e7..000b5bd 100644
          }
      }
  
-@@ -906,6 +1198,12 @@ void set_dummy_vi(bool odd) {
+@@ -906,6 +1201,12 @@ void set_dummy_vi(bool odd) {
      }
  }
  
@@ -1994,7 +2001,7 @@ index be0c2e7..000b5bd 100644
  extern "C" void osViSwapBuffer(RDRAM_ARG PTR(void) frameBufPtr) {
      std::lock_guard lock{ events_context.message_mutex };
      ViState* next_state = events_context.vi.get_next_state();
-@@ -928,6 +1226,19 @@ extern "C" void osViSwapBuffer(RDRAM_ARG PTR(void) frameBufPtr) {
+@@ -928,6 +1229,19 @@ extern "C" void osViSwapBuffer(RDRAM_ARG PTR(void) frameBufPtr) {
            fflush(stderr);
        }
      }
@@ -2276,7 +2283,7 @@ index c9c5589..f708d23 100644
  
  // A thread that destroys itself ends by throwing thread_terminated, which its thread entry catches. The throw sits in a C++ function, as
 diff --git a/ultramodern/src/timer.cpp b/ultramodern/src/timer.cpp
-index bd7e2ca..8552dad 100644
+index bd7e2ca..c40df14 100644
 --- a/ultramodern/src/timer.cpp
 +++ b/ultramodern/src/timer.cpp
 @@ -5,6 +5,7 @@
@@ -2417,3 +2424,59 @@ index bd7e2ca..8552dad 100644
      
      // Lambda to process a timer action to handle adding and removing timers
      auto process_timer_action = [&](const Action& action) {
+@@ -191,8 +288,54 @@ std::chrono::high_resolution_clock::time_point ultramodern::game_time_to_real(st
+     return game_clock.base_real + std::chrono::duration_cast<std::chrono::high_resolution_clock::duration>(real_us);
+ }
+ 
++// delay_vis()'s VI clock. The VI thread times each VI at get_start() and total_vis VIs, so a delay short of a VI is in
++// get_start() (vi_offset_ns) and its whole VIs move total_vis, on the VI thread at the end of a VI (vi_delay_count()):
++// every VI after it comes that much later, counted as its own. The VI thread counts a VI from time_since_start(), which
++// the part short of a VI does not move, so vi_delay_count() counts it again on the moved clock: counted from the start,
++// a VI that woke a little late, past where the start's count turns, was one too many and the next came a whole VI late.
++// The VI thread's lines that time and count VIs stay as they were, as recomps' own patches change them.
++static std::atomic<int64_t> vi_delay_asked_us{ 0 }; // delay_vis()'s, not yet taken by the VI thread
++static int64_t vi_delay_us = 0; // all taken (VI thread)
++static int64_t vi_delay_vis = 0; // its whole VIs, moved into total_vis (VI thread)
++static std::atomic<int64_t> vi_offset_ns{ 0 }; // the rest, in get_start(): 0 up to a VI
++static bool vi_delayed = false; // delay_vis() has been called (VI thread)
++static uint64_t vi_last_count = 0; // vi_delay_count()'s last (VI thread)
++
++void ultramodern::delay_vis(std::chrono::microseconds by) {
++    vi_delay_asked_us.fetch_add(by.count(), std::memory_order_relaxed);
++}
++
++uint64_t ultramodern::vi_delay_count(uint64_t counted) {
++    const int64_t asked = vi_delay_asked_us.exchange(0, std::memory_order_relaxed);
++    vi_delayed = vi_delayed || asked != 0;
++    if (!vi_delayed) {
++        vi_last_count = counted;
++        return counted;
++    }
++    vi_delay_us += asked;
++    // 60, not 60 * get_speed_multiplier(): a port whose runtime has no speed multiplier (Rogue Squadron's) builds this too.
++    constexpr int64_t vis_per_second = 60;
++    // Whole VIs, rounded down: a delay that goes back (negative) is a VI fewer and the rest from there.
++    const int64_t scaled = vi_delay_us * vis_per_second;
++    const int64_t vis = scaled / 1000000 - ((scaled % 1000000) < 0 ? 1 : 0);
++    const int64_t moved = vis - vi_delay_vis;
++    vi_delay_vis = vis;
++    const int64_t offset_ns = vi_delay_us * 1000 - (vis * 1000000000) / vis_per_second;
++    vi_offset_ns.store(offset_ns, std::memory_order_relaxed);
++    // This VI on the moved clock, its whole VIs in it as in total_vis: no more than the VI thread counted (a VI that ends
++    // late is still this one, as there), and at least one past the last (never the one before it again).
++    const int64_t since_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(ultramodern::time_since_start()).count();
++    const int64_t on_clock = (since_ns - offset_ns) * vis_per_second / 1000000000 + 1;
++    const int64_t most = int64_t(counted) + moved;
++    const int64_t least = int64_t(vi_last_count) + 1 + moved;
++    const int64_t below = on_clock < most ? on_clock : most;
++    const int64_t count = below > least ? below : least;
++    vi_last_count = uint64_t(count);
++    return vi_last_count;
++}
++
+ std::chrono::high_resolution_clock::time_point ultramodern::get_start() {
+-    return start_time;
++    return start_time + std::chrono::nanoseconds(vi_offset_ns.load(std::memory_order_relaxed));
+ }
+ 
+ std::chrono::high_resolution_clock::duration ultramodern::time_since_start() {
