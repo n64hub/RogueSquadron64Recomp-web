@@ -107,6 +107,7 @@ add_executable(RogueSquadron64Recomp
     lib/rt64/src/contrib/imgui/backends/imgui_impl_sdlrenderer2.cpp
     src/game/game_state.cpp
     src/game/nav_sequencer.cpp
+    src/game/sound_test.cpp
     src/input/input_bindings.cpp
     src/input/rumble.cpp
     src/input/touch_input.cpp
