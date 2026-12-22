@@ -32,7 +32,9 @@
 # gives a Vulkan device without dual-source blending (every Mali) pixel shaders that blend by their one output's alpha
 # (NO_DUAL_SRC_BLEND, UsesSingleSourceBlend()), which the web's WebGPU shaders with and without dual-source blending
 # are merged beside. The game's are SPIR-V only, so a page builds none of them.
-# merged from N64Recomp-browser c252c3ade6a75ecc93e8882e5df529185b57efdf
+# threads.cpp: the game's runtime ends a thread found deleted as it resumes without a throw (its end_deleted_thread),
+# which it keeps over the web's thread_terminated thrown from wait_for_resumed itself (N64ModernRuntime-web ce47018).
+# merged from N64Recomp-browser 21c1180966b41dac97adb35533cd39a29cfb24fa
 N64ModernRuntime librecomp/CMakeLists.txt
 N64ModernRuntime librecomp/include/librecomp/addresses.hpp
 N64ModernRuntime librecomp/include/librecomp/mods.hpp
