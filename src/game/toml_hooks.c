@@ -1447,6 +1447,17 @@ int rs64_th_musyxKeyOnVoice_entry(uint8_t* rdram, recomp_context* ctx)
     return MEM_HU(ctx->r4, 0X60) == 0 ? 1 : 0;
 }
 
+// musyxSynthFrame 0x8009138C: $v1 = the ring write index, $s4 = where to stop
+void rs64_th_musyxSynthFrame_8009138C(uint8_t* rdram, recomp_context* ctx)
+{
+
+    uint32_t write = (uint32_t)ctx->r3;
+
+    ctx->r20 = rs64_audio_ring_stop(&write, MEM_BU(0, (gpr)(int32_t)0x801496F0));
+    ctx->r3 = write;
+    MEM_H(0, (gpr)(int32_t)0x80149988) = (int16_t)write;
+}
+
 // musyxSynthFrame 0x80091798
 void rs64_th_musyxSynthFrame_80091798(uint8_t* rdram, recomp_context* ctx) {
 
@@ -3756,10 +3767,6 @@ static float s_cam_step[3];
 static uint32_t s_cam_drawn_owner;
 static float s_cam_drawn_step[3];
 
-// The camera whose smoothed step length this is.
-static uint32_t s_cam_len_owner;
-static float s_cam_len;
-
 // updatePlayerVehicleByControlMode entry (a0 = the camera): undoes last frame's drawn step where the follow state took it on.
 void rs64_th_updatePlayerVehicleByControlMode_entry(uint8_t* rdram, recomp_context* ctx)
 {
@@ -3795,32 +3802,19 @@ void rs64_th_updatePlayerVehicleByControlMode_8004D7D8(uint8_t* rdram, recomp_co
 {
 
     union { uint32_t u; float f; } speed, d;
-    const float dt = ctx->f20.fl;
+    float len;
 
     s_cam_step_owner = 0;
+    speed.u = (uint32_t)MEM_W(0x98, ctx->r18);
 
-    if (rs64_rate_scale() == 1.0f || !(dt < 1.0f / 30.0f))
+    if (!rs64_rate_camera_step((uint32_t)ctx->r18, speed.f, ctx->f20.fl, &len))
     {
-        s_cam_len_owner = 0;
         return;
     }
 
-    speed.u = (uint32_t)MEM_W(0x98, ctx->r18);
-
-    // Smoothed, since this frame's dt wobbles a little and an unsmoothed step turns that into a back-and-forth shake of the craft.
-    const float len = speed.f * (1.0f / 30.0f - dt);
-
-    if (s_cam_len_owner != (uint32_t)ctx->r18)
-    {
-        s_cam_len = len;
-        s_cam_len_owner = (uint32_t)ctx->r18;
-    }
-
-    s_cam_len += (len - s_cam_len) * (1.0f - powf(0.9f, dt * 30.0f));
-
     for (int i = 0; i < 3; ++i) {
         d.u = (uint32_t)MEM_W(0x70 + 4 * i, ctx->r29);
-        s_cam_step[i] = s_cam_len * d.f;
+        s_cam_step[i] = len * d.f;
     }
 
     s_cam_step_owner = (uint32_t)ctx->r18;
@@ -3846,12 +3840,6 @@ void rs64_th_updatePlayerVehicleByControlMode_8004DAE0(uint8_t* rdram, recomp_co
 
     s_cam_drawn_owner = s_cam_step_owner;
     s_cam_step_owner = 0;
-}
-
-// npcTurretUpdate 0x800C96BC: destruction countdown
-void rs64_th_npcTurretUpdate_800C96BC(uint8_t* rdram, recomp_context* ctx) {
-
-    if (!rs64_rate_tick()) ctx->r2 += 1;
 }
 
 // npcGroundTroopUpdate 0x800E830C: $v1 = the shooting keyframe (4 fires)
